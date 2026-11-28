@@ -11,6 +11,7 @@ Specific test class:
 from tests.context import yfinance as yf
 
 import unittest
+from unittest import mock
 import tempfile
 import os
 
@@ -119,6 +120,43 @@ class TestCookieCache(unittest.TestCase):
         self.assertEqual(cache.lookup(strategy)['cookie']['.yahoo.com']['/']['A3'].value, 'new')
         old = pickle.loads(self._raw(strategy))
         self.assertEqual(old['.yahoo.com']['/']['A3'].value, 'abc')
+
+    def test_store_survives_concurrent_insert(self):
+        # Another process sharing the cache stores its cookie just before ours is written
+        strategy = 'test-race'
+        cache = yf.cache.get_cookie_cache()
+        cache.initialise()
+        theirs = yf.cache._cookies_to_json(self._make_cookies())
+        key = strategy + yf.cache._COOKIE_JSON_SUFFIX
+        real_to_json = yf.cache._cookies_to_json
+
+        def to_json_after_other_process(cookies):
+            yf.cache._CookieSchema.replace(strategy=key, cookie_bytes=theirs).execute()
+            return real_to_json(cookies)
+
+        ours = self._make_cookies()
+        ours['.yahoo.com']['/']['A3'].value = 'ours'
+        with mock.patch.object(yf.cache, '_cookies_to_json', to_json_after_other_process):
+            cache.store(strategy, ours)
+        self.assertEqual(cache.lookup(strategy)['cookie']['.yahoo.com']['/']['A3'].value, 'ours')
+
+    def test_store_updates_fetch_date(self):
+        import datetime
+        strategy = 'test-age'
+        cache = yf.cache.get_cookie_cache()
+        cache.store(strategy, self._make_cookies())
+        key = strategy + yf.cache._COOKIE_JSON_SUFFIX
+        old = datetime.datetime.now() - datetime.timedelta(days=3)
+        yf.cache._CookieSchema.update(fetch_date=old).where(yf.cache._CookieSchema.strategy == key).execute()
+        self.assertGreater(cache.lookup(strategy)['age'], datetime.timedelta(days=2))
+        cache.store(strategy, self._make_cookies())
+        self.assertLess(cache.lookup(strategy)['age'], datetime.timedelta(minutes=1))
+
+    def test_store_none_removes_cookie(self):
+        cache = yf.cache.get_cookie_cache()
+        cache.store('test-none', self._make_cookies())
+        cache.store('test-none', None)
+        self.assertIsNone(cache.lookup('test-none'))
 
     def test_moves_json_out_of_legacy_row(self):
         # Dev builds briefly stored JSON under the legacy key, which old versions cannot read

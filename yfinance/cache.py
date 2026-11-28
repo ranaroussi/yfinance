@@ -489,23 +489,14 @@ class _CookieCache:
         # Only the JSON row is written; see lookup() for why the row named
         # just `strategy` is left alone.
         json_key = strategy + _COOKIE_JSON_SUFFIX
-        try:
-            q = _CookieSchema.delete().where(_CookieSchema.strategy == json_key)
-            q.execute()
-            if cookie is None:
-                return
-            with db.atomic():
-                cookie_json = _cookies_to_json(cookie)
-                _CookieSchema.insert(strategy=json_key, cookie_bytes=cookie_json).execute()
-        except _peewee.IntegrityError:
-            raise
-            # # Integrity error means the strategy already exists. Try updating the strategy.
-            # old_value = self.lookup(strategy)
-            # if old_value != cookie:
-            #     get_yf_logger().debug(f"cookie for strategy {strategy} changed from {old_value} to {cookie}.")
-            #     with db.atomic():
-            #         q = _CookieSchema.update(cookie=cookie).where(_CookieSchema.strategy == strategy)
-            #         q.execute()
+        if cookie is None:
+            _CookieSchema.delete().where(_CookieSchema.strategy == json_key).execute()
+            return
+        # One statement (INSERT OR REPLACE), not delete-then-insert: another
+        # process sharing the cache could insert between the two and make the
+        # insert fail with IntegrityError.
+        _CookieSchema.replace(strategy=json_key, fetch_date=_dt.datetime.now(),
+                              cookie_bytes=_cookies_to_json(cookie)).execute()
 
 
 def get_cookie_cache():
