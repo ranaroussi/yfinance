@@ -1,150 +1,195 @@
 name: Security Lab
 
 on:
-  push:
-  pull_request:
   workflow_dispatch:
+    inputs:
+      show_gitleaks_demo:
+        description: Show a Gitleaks finding using a fake classroom token
+        type: boolean
+        default: false
 
 permissions:
   contents: read
-  security-events: write
-  actions: read
-  issues: write
 
 jobs:
   gitleaks:
     name: Gitleaks - Secret Scan
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Run Gitleaks
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          GITLEAKS_ENABLE_COMMENTS: 'false'
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: 'false'
 
-      - name: Add Gitleaks summary
-        if: always()
+      - name: Show a synthetic Gitleaks finding
+        if: ${{ inputs.show_gitleaks_demo }}
         run: |
-          echo "## Gitleaks Secret Scan" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "Gitleaks checks the repository for hardcoded secrets such as API keys, passwords, and tokens." >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "Open the Gitleaks job logs above to see detailed results." >> $GITHUB_STEP_SUMMARY
+          demo_dir="$RUNNER_TEMP/gitleaks-classroom"
+          rule_file="$RUNNER_TEMP/gitleaks-classroom.toml"
+          report="$RUNNER_TEMP/gitleaks-classroom.json"
+          mkdir -p "$demo_dir"
+          cat > "$rule_file" <<'TOML'
+          title = "Classroom secrets exercise"
+          [[rules]]
+          id = "devsecops-classroom-marker"
+          description = "Synthetic classroom token"
+          regex = '''TRAINING_ONLY_DEVSECOPS_[0-9]{8}'''
+          TOML
+          printf 'demo_token=TRAINING_ONLY_DEVSECOPS_%s\n' '20261201' > "$demo_dir/sample.env"
+
+          scan_status=0
+          gitleaks dir "$demo_dir" --config "$rule_file" --redact=100 \
+            --report-format json --report-path "$report" --exit-code 42 || scan_status=$?
+          if [ "$scan_status" -ne 42 ]; then
+            echo "Expected one classroom marker. Gitleaks exited with code $scan_status."
+            exit 1
+          fi
+          jq -e 'length == 1 and .[0].RuleID == "devsecops-classroom-marker"' "$report" > /dev/null
+          {
+            echo '### Gitleaks classroom finding'
+            echo 'Gitleaks detected the expected fake token. This exercise does not use a real credential.'
+            echo ''
+            echo '| Rule | File | Line |'
+            echo '| --- | --- | --- |'
+            jq -r '.[] | "| \(.RuleID) | \(.File | split("/") | last) | \(.StartLine) |"' "$report"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   trivy:
-    name: Trivy - Dependency and Filesystem Scan
+    name: Trivy - Python Dependency Scan
     runs-on: ubuntu-latest
-
+    permissions:
+      contents: read
+      security-events: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Resolve Python dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/yfinance-venv"
+          mkdir -p "$RUNNER_TEMP/yfinance-scan"
+          lab_python="$RUNNER_TEMP/yfinance-venv/bin/python"
+          "$lab_python" -m pip install -r requirements.txt
+          "$lab_python" -m pip freeze > "$RUNNER_TEMP/yfinance-scan/requirements.txt"
 
       - name: Run Trivy table report
-        uses: aquasecurity/trivy-action@0.35.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: v0.70.0
           scan-type: fs
-          scan-ref: .
+          scan-ref: ${{ runner.temp }}/yfinance-scan
+          scanners: vuln
           severity: HIGH,CRITICAL
           format: table
           output: trivy-report.txt
-          exit-code: 0
+          exit-code: '0'
 
       - name: Run Trivy SARIF report
-        uses: aquasecurity/trivy-action@0.35.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          skip-setup-trivy: true
           scan-type: fs
-          scan-ref: .
+          scan-ref: ${{ runner.temp }}/yfinance-scan
+          scanners: vuln
           severity: HIGH,CRITICAL
+          limit-severities-for-sarif: true
           format: sarif
           output: trivy-results.sarif
-          exit-code: 0
-
-      - name: Upload Trivy SARIF to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@v4
-        with:
-          sarif_file: trivy-results.sarif
+          exit-code: '0'
 
       - name: Upload Trivy report artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: trivy-report
+          if-no-files-found: error
           path: |
             trivy-report.txt
             trivy-results.sarif
 
-      - name: Add Trivy summary
-        if: always()
-        run: |
-          echo "## Trivy Scan" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "Trivy scans the repository filesystem and dependencies for known vulnerabilities." >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "Reports generated:" >> $GITHUB_STEP_SUMMARY
-          echo "- trivy-report.txt as downloadable artifact" >> $GITHUB_STEP_SUMMARY
-          echo "- trivy-results.sarif uploaded to GitHub Security → Code scanning" >> $GITHUB_STEP_SUMMARY
+      - name: Fail on critical Python dependency vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          skip-setup-trivy: true
+          scan-type: fs
+          scan-ref: ${{ runner.temp }}/yfinance-scan
+          scanners: vuln
+          severity: CRITICAL
+          exit-code: '1'
+
+      - name: Upload Trivy SARIF to GitHub Code scanning
+        if: ${{ !cancelled() && hashFiles('trivy-results.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-results.sarif
 
   zap:
-    name: OWASP ZAP - Local Web App Scan
+    name: ZAP - Local Demo Website Scan
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
 
-      - name: Create simple test web app
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Create and start the demo website
         run: |
-          cat > app.py << 'EOF'
+          cat > "$RUNNER_TEMP/zap-demo.py" <<'PYTHON'
           from flask import Flask, request
+          from markupsafe import escape
 
           app = Flask(__name__)
 
-          @app.route("/")
+          @app.get("/")
           def home():
-              ticker = request.args.get("ticker", "AAPL")
-              return f"""
-              <html>
-                <head>
-                  <title>Stock Monitor Lab</title>
-                </head>
-                <body>
-                  <h1>Stock Monitor Lab</h1>
-                  <p>Watching ticker: {ticker}</p>
-                </body>
-              </html>
-              """
+              ticker = escape(request.args.get("ticker", "AAPL"))
+              return f"""<!doctype html>
+              <html lang="en">
+                <head><meta charset="utf-8"><title>Stock Monitor Lab</title></head>
+                <body><h1>Stock Monitor Lab</h1><p>Watching ticker: {ticker}</p></body>
+              </html>"""
 
-          if __name__ == "__main__":
-              app.run(host="0.0.0.0", port=8080)
-          EOF
+          app.run(host="127.0.0.1", port=8080)
+          PYTHON
 
-          cat > requirements-lab.txt << 'EOF'
-          flask
-          EOF
+          python -m pip install 'Flask==3.1.3' 'MarkupSafe==3.0.4'
+          python "$RUNNER_TEMP/zap-demo.py" > "$RUNNER_TEMP/zap-demo.log" 2>&1 &
 
-      - name: Install and start app
-        run: |
-          pip install -r requirements-lab.txt
-          python app.py &
-          sleep 10
+          for attempt in {1..30}; do
+            if curl --fail --silent --max-time 2 http://127.0.0.1:8080/ > /dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/zap-demo.log"
+          exit 1
 
-      - name: Run OWASP ZAP baseline scan
-        uses: zaproxy/action-baseline@v0.14.0
+      - name: Run ZAP Baseline
+        uses: zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0
         with:
-          target: "http://localhost:8080"
+          target: 'http://127.0.0.1:8080/'
+          # Official ZAP stable image v2.17.0, published on Docker Hub.
+          docker_name: 'docker.io/zaproxy/zap-stable@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af'
           fail_action: false
           allow_issue_writing: false
           artifact_name: zap-report
-
-      - name: Add ZAP summary
-        if: always()
-        run: |
-          echo "## OWASP ZAP Baseline Scan" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "ZAP scans the running local Flask app at http://localhost:8080." >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "Look for the downloadable ZAP report artifact in the workflow run." >> $GITHUB_STEP_SUMMARY
