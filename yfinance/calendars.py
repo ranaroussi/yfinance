@@ -221,7 +221,7 @@ class Calendars:
 
     def _get_data(
         self, calendar_type: str, query: CalendarQuery, limit=12, offset=0, force=False
-    ) -> DataFrameLike:
+    ) -> pd.DataFrame:
         if calendar_type not in PREDEFINED_CALENDARS:
             raise YFException(f"Unknown calendar type: {calendar_type}")
 
@@ -241,7 +241,7 @@ class Calendars:
             if cache_body == body and calendar_type in self.calendars:
                 # Uses cache if force=False and new request has same body as previous
                 self._logger.debug(f"Getting {calendar_type=} from local cache")
-                return self._to_backend(calendar_type)
+                return self.calendars[calendar_type]
         self._logger.debug(f"Fetching {calendar_type=} with {limit=}")
         response: Response = self._data.post(_CALENDAR_URL_, params=params, body=body)
 
@@ -258,10 +258,10 @@ class Calendars:
         result = self._cleanup_df(calendar_type, self._create_df(json_data))
         self.calendars[calendar_type] = result
         self._cache_request_body[calendar_type] = body
-        return self._to_backend(calendar_type)
+        return result
 
-    def _to_backend(self, calendar_type: str):
-        return df_to_backend(self.calendars[calendar_type], index_as_column=PREDEFINED_CALENDARS[calendar_type]["df_index"])
+    def _to_backend(self, calendar_type: str, df: pd.DataFrame):
+        return df_to_backend(df, index_as_column=PREDEFINED_CALENDARS[calendar_type]["df_index"])
 
     def _create_df(self, json_data: dict) -> pd.DataFrame:
         columns = []
@@ -423,13 +423,14 @@ class Calendars:
             # YF does not like filter most active while offsetting
             query.append(self._get_most_active_operands(market_cap, force=force))
 
-        return self._get_data(
+        df = self._get_data(
             calendar_type="sp_earnings",
             query=query,
             limit=limit,
             offset=offset,
             force=force,
         ).sort_values('Event Start Date', ascending=False)
+        return self._to_backend("sp_earnings", df)
 
     @log_indent_decorator
     def get_ipo_info_calendar(
@@ -465,13 +466,13 @@ class Calendars:
             ],
         )
 
-        return self._get_data(
+        return self._to_backend("ipo_info", self._get_data(
             calendar_type="ipo_info",
             query=query,
             limit=limit,
             offset=offset,
             force=force,
-        )
+        ))
 
     @log_indent_decorator
     def get_economic_events_calendar(
@@ -489,13 +490,13 @@ class Calendars:
         :param force: if True, will re-query even if cache already exists
         :return: DataFrame with Economic Events calendar
         """
-        return self._get_data(
+        return self._to_backend("economic_event", self._get_data(
             calendar_type="economic_event",
             query=self._get_startdatetime_operators(start, end),
             limit=limit,
             offset=offset,
             force=force,
-        )
+        ))
 
     @log_indent_decorator
     def get_splits_calendar(
@@ -513,13 +514,13 @@ class Calendars:
         :param force: if True, will re-query even if cache already exists
         :return: DataFrame with Splits calendar
         """
-        return self._get_data(
+        return self._to_backend("splits", self._get_data(
             calendar_type="splits",
             query=self._get_startdatetime_operators(start, end),
             limit=limit,
             offset=offset,
             force=force,
-        )
+        ))
 
     ### Easy / Default getter functions:
 
@@ -527,26 +528,26 @@ class Calendars:
     def earnings_calendar(self) -> DataFrameLike:
         """Earnings calendar with default settings."""
         if "sp_earnings" in self.calendars:
-            return self._to_backend("sp_earnings")
+            return self._to_backend("sp_earnings", self.calendars["sp_earnings"])
         return self.get_earnings_calendar()
 
     @property
     def ipo_info_calendar(self) -> DataFrameLike:
         """IPOs calendar with default settings."""
         if "ipo_info" in self.calendars:
-            return self._to_backend("ipo_info")
+            return self._to_backend("ipo_info", self.calendars["ipo_info"])
         return self.get_ipo_info_calendar()
 
     @property
     def economic_events_calendar(self) -> DataFrameLike:
         """Economic events calendar with default settings."""
         if "economic_event" in self.calendars:
-            return self._to_backend("economic_event")
+            return self._to_backend("economic_event", self.calendars["economic_event"])
         return self.get_economic_events_calendar()
 
     @property
     def splits_calendar(self) -> DataFrameLike:
         """Splits calendar with default settings."""
         if "splits" in self.calendars:
-            return self._to_backend("splits")
+            return self._to_backend("splits", self.calendars["splits"])
         return self.get_splits_calendar()

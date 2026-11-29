@@ -56,32 +56,41 @@ def empty_df() -> Any:
 
 def df_to_backend(df: pd.DataFrame, *, index_as_column: str | None = None) -> Any:
     """Convert a pandas DataFrame to the active backend at an output
-    boundary. Polars has no row index concept, so we always promote the
-    pandas index to a column on the polars side: ``index_as_column``
-    overrides the column name when provided, otherwise the existing
-    index name (or ``"index"``) is kept. Pass-through for pandas.
+    boundary. Polars has no row index concept, so the pandas index becomes
+    a column: ``index_as_column`` overrides its name, otherwise the existing
+    index name (or ``"index"``) is kept. A default unnamed RangeIndex carries
+    no data and is dropped. MultiIndex columns are flattened with ``_``,
+    e.g. download()'s ``('Close', 'AAPL')`` -> ``Close_AAPL``.
+    Pass-through for pandas.
     """
     if current_backend() == "pandas":
         return df
     pl = _polars()
     if df.empty and len(df.columns) == 0:
         return pl.DataFrame()
-    df_reset = df.copy()
-    if index_as_column is not None and df_reset.index.name != index_as_column:
-        df_reset.index.name = index_as_column
-    if isinstance(df_reset.index, pd.RangeIndex) and df_reset.index.name is None:
-        return pl.from_pandas(df_reset)
-    return pl.from_pandas(df_reset.reset_index())
+    if not (isinstance(df.index, pd.RangeIndex) and df.index.name is None):
+        if index_as_column is not None and df.index.nlevels == 1:
+            df = df.rename_axis(index_as_column)
+        df = df.reset_index()
+    if isinstance(df.columns, pd.MultiIndex):
+        columns = ["_".join(str(level) for level in col if level != "") for col in df.columns]
+    else:
+        columns = [str(c) for c in df.columns]
+    return pl.from_pandas(df.set_axis(columns, axis=1))
 
 
 def series_to_backend(s: pd.Series, *, index_as_column: str | None = None, value_name: str | None = None) -> Any:
     """Convert a pandas Series to the active backend. Polars Series have
     no index, so the result is a two-column frame
     ``(index_as_column, value_name)`` when ``index_as_column`` is given.
+    Some getters return a DataFrame instead (e.g. dividends paid in several
+    currencies carry a ``currency`` column): those go through df_to_backend.
     Pass-through for pandas backend.
     """
     if current_backend() == "pandas":
         return s
+    if isinstance(s, pd.DataFrame):
+        return df_to_backend(s, index_as_column=index_as_column)
     pl = _polars()
     if index_as_column is not None:
         df = s.reset_index()

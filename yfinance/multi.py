@@ -137,7 +137,7 @@ def download(tickers, start=None, end=None, actions=False, threads=True,
         # download() returns an empty table.
         utils.require_repair_dependencies()
 
-    return _download_impl(
+    data = _download_impl(
         _DownloadCtx(),
         tickers, start=start, end=end, actions=actions, threads=threads,
         ignore_tz=ignore_tz, group_by=group_by, auto_adjust=auto_adjust,
@@ -145,6 +145,7 @@ def download(tickers, start=None, end=None, actions=False, threads=True,
         period=period, interval=interval, prepost=prepost, rounding=rounding,
         timeout=timeout, session=session, multi_level_index=multi_level_index,
     )
+    return df_to_backend(data)
 
 
 def _download_impl(ctx, tickers, start=None, end=None, actions=False, threads=True,
@@ -238,7 +239,7 @@ def _download_impl(ctx, tickers, start=None, end=None, actions=False, threads=Tr
     if not multi_level_index and len(tickers) == 1:
         data = data.droplevel(0 if group_by == 'ticker' else 1, axis=1).rename_axis(None, axis=1)
 
-    return df_to_backend(data, index_as_column='Date')
+    return data
 
 
 def _attr_impl(ctx, tickers, attr_name, threads=True, progress=False):
@@ -388,7 +389,7 @@ def _download_one(ctx, ticker, start=None, end=None,
     YfConfig.network.hide_exceptions = False
     try:
         tkr = Ticker(ticker)
-        data = tkr.history(
+        data = tkr._history_pd(
             period=period, interval=interval,
             start=start, end=end, prepost=prepost,
             actions=actions, auto_adjust=auto_adjust,
