@@ -8,7 +8,11 @@ dicts in ``yfinance.shared`` as scratch space.
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 from tests.context import yfinance as yf
+
+pytestmark = pytest.mark.network
 
 
 class TestDownloadConcurrency(unittest.TestCase):

@@ -36,7 +36,17 @@ jobs:
       run: uv venv
 
     - name: Install dependencies
-      run: uv pip install -e ".[dev]"
+      # repair extra: offline price-repair tests run the scipy/sklearn path.
+      run: uv pip install -e ".[dev,repair]"
 
     - name: Run offline tests
-      run: uv run pytest -m "not network"
+      # Cache tests need their own process: they mutate global cache state.
+      run: >
+        uv run pytest -m "not network"
+        --ignore tests/test_cache.py
+        --ignore tests/test_cache_noperms.py
+
+    - name: Run cache tests
+      run: |
+        uv run pytest -m "not network" tests/test_cache.py
+        uv run pytest -m "not network" tests/test_cache_noperms.py
