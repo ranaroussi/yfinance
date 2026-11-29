@@ -462,6 +462,27 @@ class TestTickerEarnings(unittest.TestCase):
         data_cached = ticker.get_earnings_dates(limit=limit)
         self.assertIs(data, data_cached, "data not cached")
 
+    def test_earnings(self):
+        module = {"financialCurrency": "USD", "financialsChart": {
+            "yearly": [{"date": 2024, "revenue": 100, "earnings": 25, "profitMargin": 0.25},
+                       {"date": 2025, "revenue": 120, "earnings": 30, "profitMargin": 0.25}],
+            "quarterly": [{"date": "4Q2025", "fiscalQuarter": "1Q2026", "revenue": 40, "earnings": 11, "profitMargin": 0.275}],
+        }}
+        ticker = yf.Ticker("GOOGL", session=self.session)
+        response = {"quoteSummary": {"result": [{"earnings": module}]}}
+        with patch.object(ticker._fundamentals._data, "get_raw_json", return_value=response) as get:
+            yearly = ticker.earnings
+            quarterly = ticker.quarterly_earnings
+            as_dict = ticker.get_earnings(as_dict=True)
+        get.assert_called_once()
+
+        self.assertEqual(yearly.index.name, "Year")
+        self.assertEqual(list(yearly.columns), ["Revenue", "Earnings", "Profit Margin"])
+        self.assertEqual(yearly.loc[2025, "Revenue"], 120)
+        self.assertEqual(quarterly.index.name, "Quarter")
+        self.assertEqual(quarterly.loc["4Q2025", "Earnings"], 11)
+        self.assertEqual(as_dict["financialCurrency"], "USD")
+
     # Below will fail because not ported to Yahoo API
 
     # def test_earnings_forecasts(self):
