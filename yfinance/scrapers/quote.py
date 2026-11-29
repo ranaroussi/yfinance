@@ -910,6 +910,7 @@ class Quote:
             earnings = _events.get('earnings')
             if earnings is not None:
                 self._calendar['Earnings Date'] = [datetime.datetime.fromtimestamp(d, tz=datetime.timezone.utc).date() for d in earnings.get('earningsDate', [])]
+                self._calendar['Is Earnings Date Estimate'] = earnings.get('isEarningsDateEstimate', None)
                 self._calendar['Earnings High'] = earnings.get('earningsHigh', None)
                 self._calendar['Earnings Low'] = earnings.get('earningsLow', None)
                 self._calendar['Earnings Average'] = earnings.get('earningsAverage', None)
