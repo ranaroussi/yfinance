@@ -39,6 +39,7 @@ ticker_attributes = (
     ("recommendations", Union[pd.DataFrame, dict]),
     ("recommendations_summary", Union[pd.DataFrame, dict]),
     ("upgrades_downgrades", Union[pd.DataFrame, dict]),
+    ("top_analysts", Union[pd.DataFrame, dict]),
     ("ttm_cashflow", pd.DataFrame),
     ("quarterly_cashflow", pd.DataFrame),
     ("cashflow", pd.DataFrame),
@@ -1412,6 +1413,36 @@ class TestTickerAnalysts(unittest.TestCase):
         data_cached = self.ticker.upgrades_downgrades
         self.assertIs(data, data_cached, "data not cached")
 
+    def test_top_analysts(self):
+        data = self.ticker.top_analysts
+        self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
+        self.assertFalse(data.empty, "data is empty")
+        self.assertEqual(data.index.name, "Firm")
+
+        data_cached = self.ticker.top_analysts
+        self.assertIs(data, data_cached, "data not cached")
+
+    def test_top_analysts_parsing_and_paging(self):
+        def item(firm, score, rating, target, date):
+            return {"analyst": firm, "fin_score": {"raw": score, "fmt": round(score)}, "dir": {"raw": 70.5},
+                    "pt": {"raw": 95.1}, "rating_current": rating, "pt_current": target, "announcement_date": date}
+
+        pages = [{"items": [item("Wedbush", 72.2, "Outperform", 298.0, "2026-10-30"),
+                            item("UBS", 60.0, "Buy", 340.0, "2026-11-18")], "total": 3},
+                 {"items": [item("Citizens", 55.0, "Market Outperform", 275.0, "2026-10-31")], "total": 3}]
+        ticker = yf.Ticker("AMZN", session=self.session)
+        with patch.object(ticker._quote._data, "get_raw_json", side_effect=pages) as get:
+            data = ticker.top_analysts
+        self.assertEqual([c.kwargs["params"]["offset"] for c in get.call_args_list], [0, 2])
+        self.assertEqual(list(data.index), ["Wedbush", "UBS", "Citizens"])
+        self.assertEqual(list(data.columns), ["Overall Score", "Direction Score", "Price Score", "Rating", "Price Target", "Date"])
+        self.assertEqual(data.loc["UBS", "Price Target"], 340.0)
+        self.assertEqual(data.loc["UBS", "Date"], pd.Timestamp("2026-11-18"))
+
+        ticker = yf.Ticker("^GSPC", session=self.session)
+        with patch.object(ticker._quote._data, "get_raw_json", return_value={"items": [], "total": 0}):
+            self.assertTrue(ticker.top_analysts.empty)
+
     def test_analyst_price_targets(self):
         data = self.ticker.analyst_price_targets
         self.assertIsInstance(data, dict, "data has wrong type")
@@ -1465,6 +1496,7 @@ class TestTickerAnalysts(unittest.TestCase):
         attributes = [
             'recommendations',
             'upgrades_downgrades',
+            'top_analysts',
             'earnings_estimate',
             'revenue_estimate',
             'earnings_history',

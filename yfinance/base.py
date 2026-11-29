@@ -258,6 +258,19 @@ class TickerBase:
             return data.to_dict()
         return data
 
+    def get_top_analysts(self, as_dict=False):
+        """
+        Returns a DataFrame with the latest rating of each analyst firm, as in
+        the "Top Analysts" table on Yahoo, best overall score first.
+        Scores (0-100) are Yahoo's accuracy ratings of the firm on this ticker.
+        Index: Firm
+        Columns: Overall Score  Direction Score  Price Score  Rating  Price Target  Date
+        """
+        data = self._quote.top_analysts
+        if as_dict:
+            return data.to_dict()
+        return data
+
     def get_calendar(self) -> dict:
         return self._quote.calendar
 
