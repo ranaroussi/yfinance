@@ -7,13 +7,21 @@ suite stays network-independent.
 from __future__ import annotations
 
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 
 from yfinance._backend import df_to_backend, series_to_backend
 from yfinance.config import YfConfig
 from yfinance.lookup import Lookup
+
+try:
+    import polars  # noqa: F401
+    _HAS_POLARS = True
+except ImportError:
+    _HAS_POLARS = False
+
+needs_polars = unittest.skipUnless(_HAS_POLARS, "optional dependency: pip install yfinance[polars]")
 
 
 _LOOKUP_RESPONSE = {
@@ -80,12 +88,14 @@ class TestDfToBackend(unittest.TestCase):
         out = df_to_backend(df)
         self.assertIs(out, df)
 
+    @needs_polars
     def test_polars_returns_polars_frame(self):
         YfConfig.dataframe.backend = "polars"
         df = pd.DataFrame({"x": [1, 2]})
         out = df_to_backend(df)
         self.assertIsInstance(out, _polars_df_type())
 
+    @needs_polars
     def test_polars_promotes_named_index_to_column(self):
         YfConfig.dataframe.backend = "polars"
         df = pd.DataFrame({"v": [1, 2]}, index=pd.Index(["a", "b"], name="key"))
@@ -93,12 +103,14 @@ class TestDfToBackend(unittest.TestCase):
         self.assertIn("key", out.columns)
         self.assertEqual(out["key"].to_list(), ["a", "b"])
 
+    @needs_polars
     def test_polars_override_index_name(self):
         YfConfig.dataframe.backend = "polars"
         df = pd.DataFrame({"v": [1, 2]}, index=pd.Index(["a", "b"]))
         out = df_to_backend(df, index_as_column="Date")
         self.assertIn("Date", out.columns)
 
+    @needs_polars
     def test_polars_rangeindex_unnamed_is_dropped(self):
         YfConfig.dataframe.backend = "polars"
         df = pd.DataFrame({"v": [1, 2]})  # default RangeIndex, no name
@@ -106,6 +118,7 @@ class TestDfToBackend(unittest.TestCase):
         self.assertNotIn("index", out.columns)
         self.assertEqual(out["v"].to_list(), [1, 2])
 
+    @needs_polars
     def test_polars_empty_frame(self):
         YfConfig.dataframe.backend = "polars"
         out = df_to_backend(pd.DataFrame())
@@ -123,6 +136,7 @@ class TestSeriesToBackend(unittest.TestCase):
         out = series_to_backend(s)
         self.assertIs(out, s)
 
+    @needs_polars
     def test_polars_no_index_two_columns(self):
         YfConfig.dataframe.backend = "polars"
         s = pd.Series([1.0, 2.0], index=pd.Index(["a", "b"], name="Date"), name="Dividends")
@@ -147,6 +161,7 @@ class TestLookupBackendParity(unittest.TestCase):
         self.assertEqual(df.index.name, "symbol")
         self.assertEqual(list(df.index), ["AAPL", "MSFT"])
 
+    @needs_polars
     def test_polars_output_keeps_symbol_column(self):
         YfConfig.dataframe.backend = "polars"
         df = Lookup._parse_response(_LOOKUP_RESPONSE)
@@ -154,6 +169,7 @@ class TestLookupBackendParity(unittest.TestCase):
         self.assertIn("symbol", df.columns)
         self.assertEqual(df["symbol"].to_list(), ["AAPL", "MSFT"])
 
+    @needs_polars
     def test_empty_result_returns_empty_frame(self):
         for backend in ("pandas", "polars"):
             YfConfig.dataframe.backend = backend
@@ -174,6 +190,7 @@ def _fake_ticker(scraper_attrs: dict) -> MagicMock:
     return t
 
 
+@needs_polars
 class TestBaseGetterWrappers(unittest.TestCase):
 
     def tearDown(self):
@@ -292,6 +309,7 @@ class TestBaseGetterWrappers(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Cache invariant: changing backend mid-session must propagate to next access.
 # ---------------------------------------------------------------------------
+@needs_polars
 class TestBackendSwitchInvariant(unittest.TestCase):
 
     def tearDown(self):
@@ -338,14 +356,15 @@ class TestCalendarsBackendParity(unittest.TestCase):
 
     def test_to_backend_pandas(self):
         c = self._make_calendars()
-        df = c._to_backend("sp_earnings")
+        df = c._to_backend("sp_earnings", c.calendars["sp_earnings"])
         self.assertIsInstance(df, pd.DataFrame)
         self.assertEqual(df.index.name, "Symbol")
 
+    @needs_polars
     def test_to_backend_polars_keeps_index_as_column(self):
         YfConfig.dataframe.backend = "polars"
         c = self._make_calendars()
-        df = c._to_backend("sp_earnings")
+        df = c._to_backend("sp_earnings", c.calendars["sp_earnings"])
         self.assertIsInstance(df, _polars_df_type())
         self.assertIn("Symbol", df.columns)
 
@@ -353,6 +372,7 @@ class TestCalendarsBackendParity(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # domain/sector.py
 # ---------------------------------------------------------------------------
+@needs_polars
 class TestSectorBackendParity(unittest.TestCase):
 
     def tearDown(self):
@@ -372,6 +392,85 @@ class TestSectorBackendParity(unittest.TestCase):
         YfConfig.dataframe.backend = "polars"
         self.assertIsInstance(s.industries, _polars_df_type())
         self.assertIn("key", s.industries.columns)
+
+
+# ---------------------------------------------------------------------------
+# Edge cases of the adapter, and internal consumers that must keep pandas.
+# ---------------------------------------------------------------------------
+def _ohlc(tz="America/New_York"):
+    index = pd.date_range("2025-01-02 09:30", periods=3, freq="h", tz=tz, name="Datetime")
+    return pd.DataFrame({"Open": 1.0, "High": 2.0, "Low": 0.5, "Close": [1.0, 1.5, 1.2],
+                         "Volume": 100, "Dividends": 0.0, "Stock Splits": 0.0}, index=index)
+
+
+@needs_polars
+class TestPolarsEdgeCases(unittest.TestCase):
+
+    def setUp(self):
+        YfConfig.dataframe.backend = "polars"
+
+    def tearDown(self):
+        YfConfig.dataframe.backend = "pandas"
+
+    def test_tz_aware_index_keeps_timezone(self):
+        out = df_to_backend(_ohlc())
+        self.assertEqual(out.columns[0], "Datetime")
+        self.assertEqual(out["Datetime"].dtype.time_zone, "America/New_York")
+
+    def test_multiindex_columns_flattened(self):
+        df = pd.concat({"AAA": _ohlc(), "BBB": _ohlc()}, axis=1, names=["Ticker", "Price"])
+        df.columns = df.columns.swaplevel(0, 1)
+        out = df_to_backend(df)
+        self.assertEqual(out.columns[0], "Datetime")
+        self.assertIn("Close_AAA", out.columns)
+        self.assertIn("Close_BBB", out.columns)
+
+    def test_empty_calendar_key_already_a_column(self):
+        # _cleanup_df leaves an empty frame untouched: 'Symbol' is a column, index is a RangeIndex
+        df = pd.DataFrame(columns=["Symbol", "Company Name"])
+        out = df_to_backend(df, index_as_column="Symbol")
+        self.assertEqual(out.columns, ["Symbol", "Company Name"])
+
+    def test_multi_currency_dividends_keep_currency(self):
+        index = pd.DatetimeIndex(["2025-01-02", "2025-04-02"], name="Date")
+        dividends = pd.DataFrame({"Dividends": [0.5, 0.6], "currency": ["USD", "EUR"]}, index=index)
+        out = series_to_backend(dividends, index_as_column="Date", value_name="Dividends")
+        self.assertEqual(out.columns, ["Date", "Dividends", "currency"])
+
+    def test_cached_missing_earnings_dates_stay_none(self):
+        t = _fake_ticker({"_earnings_dates": {}})
+        with patch.object(t, "_get_earnings_dates_using_scrape", return_value=None) as scrape:
+            self.assertIsNone(t.get_earnings_dates())
+            self.assertIsNone(t.get_earnings_dates())
+        scrape.assert_called_once()
+
+    def test_earnings_calendar_sorted_then_converted(self):
+        from yfinance.calendars import Calendars
+        c = Calendars()
+        df = pd.DataFrame({"Event Start Date": pd.to_datetime(["2025-01-01", "2025-03-01", "2025-02-01"])},
+                          index=pd.Index(["A", "B", "C"], name="Symbol"))
+        with patch.object(c, "_get_data", return_value=df):
+            out = c.get_earnings_calendar(filter_most_active=False)
+        self.assertEqual(out["Symbol"].to_list(), ["B", "C", "A"])
+
+    def test_download_and_tickers_download(self):
+        import yfinance as yf
+        from yfinance.base import TickerBase
+        with patch.object(TickerBase, "_history_pd", side_effect=lambda *a, **kw: _ohlc()):
+            data = yf.download(["AAA", "BBB"], interval="1h", threads=False, progress=False)
+            tickers_data = yf.Tickers("AAA BBB").download(interval="1h", threads=False, progress=False)
+        for out in (data, tickers_data):
+            self.assertIsInstance(out, _polars_df_type())
+            self.assertEqual(out.columns[0], "Datetime")
+            self.assertEqual(out.height, 3)
+            self.assertIn("Close_AAA", out.columns)
+
+    def test_fast_info_shares(self):
+        import yfinance as yf
+        from yfinance.base import TickerBase
+        shares = pd.Series([5, 7], index=pd.DatetimeIndex(["2025-01-02", "2025-02-03"], tz="UTC"))
+        with patch.object(TickerBase, "_get_shares_full", return_value=shares):
+            self.assertEqual(yf.Ticker("AAA").fast_info["shares"], 7)
 
 
 if __name__ == "__main__":

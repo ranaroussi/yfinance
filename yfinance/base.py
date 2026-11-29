@@ -154,6 +154,10 @@ class TickerBase:
 
     @utils.log_indent_decorator
     def history(self, *args, **kwargs) -> DataFrameLike:
+        return df_to_backend(self._history_pd(*args, **kwargs))
+
+    def _history_pd(self, *args, **kwargs) -> pd.DataFrame:
+        # Internal consumers (download, fast_info) need pandas whatever the backend.
         return self._lazy_load_price_history().history(*args, **kwargs)
 
     # ------------------------
@@ -529,6 +533,7 @@ class TickerBase:
         return self.get_cash_flow(as_dict, pretty, freq)
 
     def get_dividends(self, period="max") -> SeriesLike:
+        # Multi-currency dividends come back as a DataFrame with a 'currency' column
         return series_to_backend(self._lazy_load_price_history().get_dividends(period=period), index_as_column='Date', value_name='Dividends')
 
     def get_capital_gains(self, period="max") -> SeriesLike:
@@ -538,8 +543,7 @@ class TickerBase:
         return series_to_backend(self._lazy_load_price_history().get_splits(period=period), index_as_column='Date', value_name='Stock Splits')
 
     def get_actions(self, period="max") -> SeriesLike:
-        actions = self._lazy_load_price_history().get_actions(period=period)
-        return df_to_backend(actions, index_as_column='Date') if hasattr(actions, 'columns') else series_to_backend(actions, index_as_column='Date')
+        return series_to_backend(self._lazy_load_price_history().get_actions(period=period), index_as_column='Date')
 
     def get_shares(self, as_dict=False) -> Union[DataFrameLike, dict]:
         data = self._fundamentals.shares
@@ -547,8 +551,12 @@ class TickerBase:
             return data.to_dict()
         return df_to_backend(data)
 
+    def get_shares_full(self, start=None, end=None) -> Optional[SeriesLike]:
+        shares = self._get_shares_full(start, end)
+        return None if shares is None else series_to_backend(shares, index_as_column='Date', value_name='Shares')
+
     @utils.log_indent_decorator
-    def get_shares_full(self, start=None, end=None):
+    def _get_shares_full(self, start=None, end=None) -> Optional[pd.Series]:
         logger = utils.get_yf_logger()
 
 
@@ -603,7 +611,7 @@ class TickerBase:
 
         df.index = df.index.tz_localize(tz)
         df = df.sort_index()
-        return series_to_backend(df, index_as_column='Date', value_name='Shares')
+        return df
 
     def get_isin(self) -> Optional[str]:
         # *** experimental ***
@@ -800,12 +808,10 @@ class TickerBase:
         if limit > 100:
             raise ValueError("Yahoo caps limit at 100")
 
-        if (limit, offset) in self._earnings_dates:
-            return df_to_backend(self._earnings_dates[(limit, offset)], index_as_column='Earnings Date')
-
-        df = self._get_earnings_dates_using_scrape(limit, offset)
-        self._earnings_dates[(limit, offset)] = df
-        return df_to_backend(df, index_as_column='Earnings Date') if df is not None else df
+        if (limit, offset) not in self._earnings_dates:
+            self._earnings_dates[(limit, offset)] = self._get_earnings_dates_using_scrape(limit, offset)
+        df = self._earnings_dates[(limit, offset)]
+        return None if df is None else df_to_backend(df, index_as_column='Earnings Date')
 
     @utils.log_indent_decorator
     def _get_earnings_dates_using_scrape(self, limit = 12, offset = 0) -> Optional[pd.DataFrame]:
