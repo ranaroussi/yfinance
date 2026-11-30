@@ -211,9 +211,11 @@ class AsyncWebSocket(BaseWebSocket):
         """Close the WebSocket connection."""
         if self._heartbeat_task:
             self._heartbeat_task.cancel()
+            self._heartbeat_task = None
 
         if self._ws is not None:  # and not self._ws.closed:
             await self._ws.close()
+            self._ws = None
             self.logger.info("WebSocket connection closed.")
             if self.verbose:
                 print("WebSocket connection closed.")
@@ -347,6 +349,7 @@ class WebSocket(BaseWebSocket):
         """Close the WebSocket connection."""
         if self._ws is not None:
             self._ws.close()
+            self._ws = None
             self.logger.info("WebSocket connection closed.")
             if self.verbose:
                 print("WebSocket connection closed.")
