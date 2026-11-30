@@ -261,6 +261,18 @@ class TickerBase:
     def get_calendar(self) -> dict:
         return self._quote.calendar
 
+    def get_corporate_actions(self, as_dict=False):
+        """
+        Returns a DataFrame with the corporate actions Yahoo shows as announced,
+        e.g. an upcoming dividend or split
+        Index: Date (ex-date for dividends)
+        Columns: Type  Amount  Ratio  Description
+        """
+        data = self._quote.corporate_actions
+        if as_dict:
+            return data.to_dict()
+        return data
+
     def get_sec_filings(self) -> dict:
         return self._quote.sec_filings
 

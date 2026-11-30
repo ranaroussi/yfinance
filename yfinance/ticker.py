@@ -185,6 +185,10 @@ class Ticker(TickerBase):
         return self.get_calendar()
 
     @property
+    def corporate_actions(self) -> _pd.DataFrame:
+        return self.get_corporate_actions()
+
+    @property
     def sec_filings(self) -> dict:
         return self.get_sec_filings()
 

@@ -162,6 +162,7 @@ quote_summary_valid_modules = (
     "sectorTrend",
     "recommendationTrend",
     "futuresChain",
+    "corporateActions",  # announced corporate actions, e.g. upcoming dividends
 )
 
 # map last updated as of 2025.12.19

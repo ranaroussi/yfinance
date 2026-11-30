@@ -2254,3 +2254,28 @@ class TestCalendarTimezoneIndependence(unittest.TestCase):
                 for key, want in expected.items():
                     self.assertEqual(cal[key], want,
                                      f"{key} wrong under TZ={tzname}: {cal[key]!r}")
+
+
+class TestCorporateActions(unittest.TestCase):
+    def test_dates_and_amounts(self):
+        def action(epoch_ms, event_type, **meta):
+            return {"header": event_type.title(), "message": "",
+                    "meta": {"eventType": event_type, "dateEpochMs": epoch_ms, **meta}}
+
+        # Dates are sent as midnight in the exchange timezone
+        payload = {"quoteSummary": {"result": [{"corporateActions": {"corporateActions": [
+            action(1796101200000, "DIVIDEND", amount="0.53"),  # 2026-12-01 00:00 New York
+            action(1796050800000, "DIVIDEND", amount="45"),    # 2026-12-01 00:00 Tokyo
+            action(1796101200000, "SPLIT", splitRatio="1:20"),
+        ]}}]}}
+        ticker = yf.Ticker("KO")
+        with patch.object(ticker._quote, "_fetch", return_value=payload):
+            df = ticker.corporate_actions
+        self.assertEqual(list(df.index), [pd.Timestamp("2026-12-01")] * 3)
+        self.assertEqual(list(df["Amount"].iloc[:2]), [0.53, 45.0])
+        self.assertEqual(df["Ratio"].iloc[2], "1:20")
+
+        ticker = yf.Ticker("AAPL")
+        empty = {"quoteSummary": {"result": [{"corporateActions": {"corporateActions": []}}]}}
+        with patch.object(ticker._quote, "_fetch", return_value=empty):
+            self.assertTrue(ticker.corporate_actions.empty)

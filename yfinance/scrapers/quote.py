@@ -516,6 +516,7 @@ class Quote:
         self._upgrades_downgrades = None
         self._calendar = None
         self._sec_filings = None
+        self._corporate_actions = None
         self._valuation_measures = {}  # keyed by freq
 
         self._already_scraped = False
@@ -589,6 +590,27 @@ class Quote:
         if self._calendar is None:
             self._fetch_calendar()
         return self._calendar
+
+    @property
+    def corporate_actions(self) -> pd.DataFrame:
+        if self._corporate_actions is None:
+            result = self._fetch(modules=['corporateActions'])
+            try:
+                actions = [] if result is None else result["quoteSummary"]["result"][0]["corporateActions"]["corporateActions"]
+            except (KeyError, IndexError, TypeError):
+                if not YfConfig.debug.hide_exceptions:
+                    raise
+                raise YFDataException(f"Failed to parse json response from Yahoo Finance: {result}")
+            rows = [{
+                # Midnight in some exchange timezone: rounding to the nearest UTC day gives the right date for any of them
+                "Date": pd.Timestamp(a["meta"]["dateEpochMs"], unit="ms").round("D"),
+                "Type": a["meta"].get("eventType"),
+                "Amount": pd.to_numeric(a["meta"].get("amount"), errors="coerce"),
+                "Ratio": a["meta"].get("splitRatio"),  # splits only, e.g. "1:20"
+                "Description": a.get("message"),
+            } for a in actions]
+            self._corporate_actions = pd.DataFrame(rows, columns=["Date", "Type", "Amount", "Ratio", "Description"]).set_index("Date")
+        return self._corporate_actions
 
     @property
     def sec_filings(self) -> dict:
