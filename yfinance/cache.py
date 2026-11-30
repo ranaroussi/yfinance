@@ -174,21 +174,19 @@ class _TzCache:
         db = self.get_db()
         if db is None:
             return
-        try:
-            if value is None:
-                q = _TZ_KV.delete().where(_TZ_KV.key == key)
-                q.execute()
-                return
-            with db.atomic():
-                _TZ_KV.insert(key=key, value=value).execute()
-        except _peewee.IntegrityError:
-            # Integrity error means the key already exists. Try updating the key.
-            old_value = self.lookup(key)
-            if old_value != value:
-                get_yf_logger().debug(f"Value for key {key} changed from {old_value} to {value}.")
-                with db.atomic():
-                    q = _TZ_KV.update(value=value).where(_TZ_KV.key == key)
-                    q.execute()
+        if value is None:
+            q = _TZ_KV.delete().where(_TZ_KV.key == key)
+            q.execute()
+            return
+        # Check for the key first instead of inserting and catching
+        # IntegrityError: on Python 3.11 with peewee 3.16 the failed insert
+        # keeps the database file open until the next garbage collection.
+        old_value = self.lookup(key)
+        if old_value == value:
+            return
+        if old_value is not None:
+            get_yf_logger().debug(f"Value for key {key} changed from {old_value} to {value}.")
+        _TZ_KV.replace(key=key, value=value).execute()
 
 
 def get_tz_cache():
@@ -669,31 +667,27 @@ class _ISINCache:
         db = self.get_db()
         if db is None:
             return
-        try:
-            if value is None:
-                q = _ISIN_KV.delete().where(_ISIN_KV.key == key)
-                q.execute()
-                return
+        if value is None:
+            q = _ISIN_KV.delete().where(_ISIN_KV.key == key)
+            q.execute()
+            return
 
-            # Remove existing rows with same value that are older than 1 week
-            one_week_ago = _dt.datetime.now() - _dt.timedelta(weeks=1)
-            old_rows_query = _ISIN_KV.delete().where(
-                (_ISIN_KV.value == value) & 
-                (_ISIN_KV.created_at < one_week_ago)
-            )
-            old_rows_query.execute()
+        # Remove existing rows with same value that are older than 1 week
+        one_week_ago = _dt.datetime.now() - _dt.timedelta(weeks=1)
+        old_rows_query = _ISIN_KV.delete().where(
+            (_ISIN_KV.value == value) &
+            (_ISIN_KV.created_at < one_week_ago)
+        )
+        old_rows_query.execute()
 
-            with db.atomic():
-                _ISIN_KV.insert(key=key, value=value).execute()
-
-        except _peewee.IntegrityError:
-            # Integrity error means the key already exists. Try updating the key.
-            old_value = self.lookup(key)
-            if old_value != value:
-                get_yf_logger().debug(f"Value for key {key} changed from {old_value} to {value}.")
-                with db.atomic():
-                    q = _ISIN_KV.update(value=value, created_at=_dt.datetime.now()).where(_ISIN_KV.key == key)
-                    q.execute()
+        # Check for the key first instead of inserting and catching
+        # IntegrityError, for the same reason as in _TzCache.store().
+        old_value = self.lookup(key)
+        if old_value == value:
+            return
+        if old_value is not None:
+            get_yf_logger().debug(f"Value for key {key} changed from {old_value} to {value}.")
+        _ISIN_KV.replace(key=key, value=value, created_at=_dt.datetime.now()).execute()
 
 
 def get_isin_cache():

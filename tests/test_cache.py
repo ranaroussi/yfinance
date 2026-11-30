@@ -13,6 +13,7 @@ from tests.context import yfinance as yf
 import unittest
 import tempfile
 import os
+import shutil
 
 
 class TestCache(unittest.TestCase):
@@ -39,6 +40,9 @@ class TestCache(unittest.TestCase):
         cache = yf.cache.get_tz_cache()
         cache.store(tkr, tz1)
         cache.store(tkr, tz2)
+        self.assertEqual(cache.lookup(tkr), tz2)
+        cache.store(tkr, None)
+        self.assertIsNone(cache.lookup(tkr))
 
     def test_setTzCacheLocation(self):
         self.assertEqual(yf.cache._TzDBManager.get_location(), self.tempCacheDir.name)
@@ -193,6 +197,70 @@ class TestCookieCache(unittest.TestCase):
     def test_garbage_is_cache_miss(self):
         cache = self._write_raw('test-garbage', b'\x00not a cookie')
         self.assertIsNone(cache.lookup('test-garbage'))
+
+
+class TestCacheStoreExistingKey(unittest.TestCase):
+    """Storing a key that already exists must leave the database file closed
+    after close_db(). On Windows with Python 3.11 and peewee 3.16.2 it stayed
+    open until the next garbage collection and could not be removed; elsewhere
+    the removal always succeeds, so there these tests only check the values."""
+
+    def setUp(self):
+        self.original_cache_dir = yf.cache._TzDBManager.get_location()
+        self.cache_dir = tempfile.mkdtemp()
+        self._reset()
+        yf.set_tz_cache_location(self.cache_dir)
+
+    def tearDown(self):
+        self._reset()
+        shutil.rmtree(self.cache_dir, ignore_errors=True)
+        yf.set_tz_cache_location(self.original_cache_dir)
+
+    @staticmethod
+    def _reset():
+        yf.cache._TzDBManager.close_db()
+        yf.cache._ISINDBManager.close_db()
+        yf.cache._TzCacheManager._tz_cache = None
+        yf.cache._CookieCacheManager._Cookie_cache = None
+        yf.cache._ISINCacheManager._isin_cache = None
+
+    def test_tz(self):
+        cache = yf.cache.get_tz_cache()
+        cache.store('AMZN', 'America/New_York')
+        cache.store('AMZN', 'America/New_York')
+        self.assertEqual(cache.lookup('AMZN'), 'America/New_York')
+        cache.store('AMZN', 'Europe/London')
+        self.assertEqual(cache.lookup('AMZN'), 'Europe/London')
+        yf.cache._TzDBManager.close_db()
+        os.remove(os.path.join(self.cache_dir, 'tkr-tz.db'))
+
+    def test_isin(self):
+        cache = yf.cache.get_isin_cache()
+        cache.store('US0231351067', 'AMZN')
+        cache.store('US0231351067', 'AMZN')
+        self.assertEqual(cache.lookup('US0231351067'), 'AMZN')
+        cache.store('US0231351067', 'AMZN.MX')
+        self.assertEqual(cache.lookup('US0231351067'), 'AMZN.MX')
+        cache.store('US0231351067', None)
+        self.assertIsNone(cache.lookup('US0231351067'))
+        cache.store('US0231351067', 'AMZN')
+        cache.store('US0231351067', 'AMZN')
+        yf.cache._ISINDBManager.close_db()
+        os.remove(os.path.join(self.cache_dir, 'isin-tkr.db'))
+
+    def test_isin_store_keeps_date_of_unchanged_value(self):
+        import datetime
+        cache = yf.cache.get_isin_cache()
+        cache.store('US0231351067', 'AMZN')
+        row = yf.cache._ISIN_KV
+        old = datetime.datetime.now() - datetime.timedelta(days=2)
+        row.update(created_at=old).where(row.key == 'US0231351067').execute()
+        cache.store('US0231351067', 'AMZN')
+        self.assertLess(row.get(row.key == 'US0231351067').created_at,
+                        datetime.datetime.now() - datetime.timedelta(days=1))
+        cache.store('US0231351067', 'AMZN.MX')
+        self.assertGreater(row.get(row.key == 'US0231351067').created_at,
+                           datetime.datetime.now() - datetime.timedelta(minutes=1))
 
 
 if __name__ == '__main__':
