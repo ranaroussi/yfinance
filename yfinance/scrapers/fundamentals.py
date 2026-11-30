@@ -1,13 +1,14 @@
 import datetime
 import json
-import warnings
 
 import pandas as pd
 
 from yfinance import utils, const
+from yfinance._http import HTTPError
 from yfinance.config import YfConfig
 from yfinance.data import YfData
 from yfinance.exceptions import YFException, YFNotImplementedError
+from yfinance.scrapers.quote import _QUOTE_SUMMARY_URL_
 
 class Fundamentals:
 
@@ -30,8 +31,31 @@ class Fundamentals:
 
     @property
     def earnings(self) -> dict:
-        warnings.warn("'Ticker.earnings' is deprecated as not available via API. Look for \"Net Income\" in Ticker.income_stmt.", DeprecationWarning)
-        return None
+        if self._earnings is None:
+            self._earnings = self._fetch_earnings()
+        return self._earnings
+
+    def _fetch_earnings(self) -> dict:
+        params = {"modules": "earnings", "corsDomain": "finance.yahoo.com", "formatted": "false", "symbol": self._symbol}
+        try:
+            data = self._data.get_raw_json(f"{_QUOTE_SUMMARY_URL_}/{self._symbol}", params=params)
+            module = data['quoteSummary']['result'][0]['earnings']
+        except (HTTPError, TypeError, KeyError, IndexError) as e:
+            if not YfConfig.debug.hide_exceptions:
+                raise
+            utils.get_yf_logger().error(f"{self._symbol}: failed to fetch earnings: {e}")
+            module = {}
+
+        chart = module.get('financialsChart', {})
+        earnings = {'financialCurrency': module.get('financialCurrency', 'USD')}
+        for freq, index_name in (('yearly', 'Year'), ('quarterly', 'Quarter')):
+            df = pd.DataFrame(chart.get(freq, []))
+            if not df.empty:
+                df = df.set_index('date')
+                df.columns = utils.camel2title(df.columns)
+                df.index.name = index_name
+            earnings[freq] = df
+        return earnings
 
     @property
     def shares(self) -> pd.DataFrame:

@@ -430,17 +430,15 @@ class TickerBase:
                 Return table as Python dict
                 Default is False
             freq: str
-                "yearly" or "quarterly" or "trailing"
+                "yearly" or "quarterly"
                 Default is "yearly"
         """
 
-        if self._fundamentals.earnings is None:
-            return None
-        data = self._fundamentals.earnings[freq]
+        earnings = self._fundamentals.earnings
+        data = earnings[freq]
         if as_dict:
             dict_data = data.to_dict()
-            dict_data['financialCurrency'] = 'USD' if 'financialCurrency' not in self._earnings else self._earnings[
-                'financialCurrency']
+            dict_data['financialCurrency'] = earnings['financialCurrency']
             return dict_data
         return data
 
