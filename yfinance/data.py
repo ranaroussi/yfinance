@@ -29,6 +29,10 @@ def _is_transient_error(exception):
 
 cache_maxsize = 64
 
+# Default for the public YfData methods only. Internal helpers take the
+# caller's timeout as a required argument, so it can't be silently dropped.
+_DEFAULT_TIMEOUT = 30
+
 
 def _normalize_proxy(proxy):
     if isinstance(proxy, str):
@@ -223,7 +227,7 @@ class YfData(metaclass=SingletonMeta):
         return True
 
     @utils.log_indent_decorator
-    def _get_cookie_basic(self, timeout=30):
+    def _get_cookie_basic(self, timeout):
         if self._cookie is not None:
             utils.get_yf_logger().debug('reusing cookie')
             return True
@@ -256,12 +260,12 @@ class YfData(metaclass=SingletonMeta):
         return True
 
     @utils.log_indent_decorator
-    def _get_crumb_basic(self, timeout=30):
+    def _get_crumb_basic(self, timeout):
         if self._crumb is not None:
             utils.get_yf_logger().debug('reusing crumb')
             return self._crumb
 
-        if not self._get_cookie_basic():
+        if not self._get_cookie_basic(timeout):
             return None
         # - 'allow_redirects' copied from @psychoz971 solution - does it help USA?
         get_args = {
@@ -348,7 +352,7 @@ class YfData(metaclass=SingletonMeta):
         return True
 
     @utils.log_indent_decorator
-    def _get_crumb_csrf(self, timeout=30):
+    def _get_crumb_csrf(self, timeout):
         # Credit goes to @bot-unit #1729
 
         if self._crumb is not None:
@@ -377,14 +381,14 @@ class YfData(metaclass=SingletonMeta):
         return self._crumb
 
     @utils.log_indent_decorator
-    def _get_cookie_and_crumb(self, timeout=30):
+    def _get_cookie_and_crumb(self, timeout):
         crumb, strategy = None, None
 
         utils.get_yf_logger().debug(f"cookie_mode = '{self._cookie_strategy}'")
 
         with self._cookie_lock:
             if self._cookie_strategy == 'csrf':
-                crumb = self._get_crumb_csrf()
+                crumb = self._get_crumb_csrf(timeout)
                 if crumb is None:
                     # Fail
                     self._set_cookie_strategy('basic', have_lock=True)
@@ -395,12 +399,12 @@ class YfData(metaclass=SingletonMeta):
                 if crumb is None:
                     # Fail
                     self._set_cookie_strategy('csrf', have_lock=True)
-                    crumb = self._get_crumb_csrf()
+                    crumb = self._get_crumb_csrf(timeout)
             strategy = self._cookie_strategy
         return crumb, strategy
 
     @utils.log_indent_decorator
-    def get(self, url, params=None, timeout=30):
+    def get(self, url, params=None, timeout=_DEFAULT_TIMEOUT):
         response = self._make_request(url, request_method = self._session.get, params=params, timeout=timeout)
 
         # Accept cookie-consent if redirected to consent page
@@ -414,11 +418,11 @@ class YfData(metaclass=SingletonMeta):
         return response
 
     @utils.log_indent_decorator
-    def post(self, url, body=None, params=None, timeout=30, data=None, headers=None):
+    def post(self, url, body=None, params=None, timeout=_DEFAULT_TIMEOUT, data=None, headers=None):
         return self._make_request(url, request_method = self._session.post, body=body, params=params, timeout=timeout, data=data, headers=headers)
 
     @utils.log_indent_decorator
-    def _make_request(self, url, request_method, body=None, params=None, timeout=30, data=None, headers=None):
+    def _make_request(self, url, request_method, *, timeout, body=None, params=None, data=None, headers=None):
         # Important: treat input arguments as immutable.
 
         if len(url) > 200:
@@ -438,7 +442,7 @@ class YfData(metaclass=SingletonMeta):
             raise YFException("Don't manually add 'crumb' to params dict, let data.py handle it")
 
         try:
-            crumb, strategy = self._get_cookie_and_crumb()
+            crumb, strategy = self._get_cookie_and_crumb(timeout)
         except YFRateLimitError:
             # getcrumb is rate-limited but the target endpoint may not need
             # a crumb (e.g. chart API). Let the actual request decide.
@@ -512,10 +516,10 @@ class YfData(metaclass=SingletonMeta):
 
     @lru_cache_freezeargs
     @lru_cache(maxsize=cache_maxsize)
-    def cache_get(self, url, params=None, timeout=30):
+    def cache_get(self, url, params=None, timeout=_DEFAULT_TIMEOUT):
         return self.get(url, params, timeout)
 
-    def get_raw_json(self, url, params=None, timeout=30):
+    def get_raw_json(self, url, params=None, timeout=_DEFAULT_TIMEOUT):
         utils.get_yf_logger().debug(f'get_raw_json(): {url}')
         response = self.get(url, params=params, timeout=timeout)
         response.raise_for_status()
