@@ -2,11 +2,11 @@ import asyncio
 import json
 import unittest
 import warnings
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from websockets.asyncio.server import serve
 
-from yfinance.live import AsyncWebSocket, BaseWebSocket
+from yfinance.live import AsyncWebSocket, BaseWebSocket, WebSocket
 
 
 class TestWebSocket(unittest.TestCase):
@@ -34,6 +34,14 @@ class TestWebSocket(unittest.TestCase):
         assert "raw_base64" in decoded
         self.assertEqual(base64_message, decoded["raw_base64"])
 
+    @patch("yfinance.live.sync_connect")
+    def test_subscribe_after_close_reconnects(self, connect):
+        ws = WebSocket(verbose=False)
+        ws.subscribe("AAPL")
+        ws.close()
+        ws.subscribe("MSFT")
+        self.assertEqual(2, connect.call_count)
+
 
 class _FakeAsyncConnection:
     def __init__(self, messages):
@@ -55,12 +63,14 @@ class TestAsyncWebSocketListen(unittest.IsolatedAsyncioTestCase):
 
     async def _listen(self, handler):
         ws = AsyncWebSocket(verbose=False)
-        ws._ws = _FakeAsyncConnection([json.dumps({"message": self.message})])
+        conn = _FakeAsyncConnection([json.dumps({"message": self.message})])
+        ws._ws = conn
         with warnings.catch_warnings():
             # asyncio.iscoroutinefunction is deprecated since Python 3.14.
             warnings.simplefilter("error", DeprecationWarning)
             await ws.listen(handler)
-        self.assertTrue(ws._ws.closed)
+        self.assertTrue(conn.closed)
+        self.assertIsNone(ws._ws)
 
     async def test_listen_awaits_async_handler(self):
         received = []
