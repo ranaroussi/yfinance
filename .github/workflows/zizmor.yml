@@ -19,7 +19,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Run zizmor
-        # Verify: curl -s "https://api.github.com/repos/zizmorcore/zizmor-action/commits?sha=v0.5.2&until=$(date -u -d '7 days ago' '+%Y-%m-%dT%H:%M:%SZ')&per_page=1" | jq -r '.[0].sha'
-        uses: zizmorcore/zizmor-action@71321a20a9ded102f6e9ce5718a2fcec2c4f70d8 # v0.5.2
+        # Verify: git ls-remote https://github.com/zizmorcore/zizmor-action refs/tags/v0.9.2
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ github.token }}

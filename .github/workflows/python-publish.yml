@@ -9,6 +9,8 @@ on:
 
 jobs:
   deploy:
+    # Classroom fork: only the original yfinance repo publishes to PyPI.
+    if: github.repository == 'ranaroussi/yfinance'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

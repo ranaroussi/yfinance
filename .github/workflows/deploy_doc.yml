@@ -9,6 +9,9 @@ on:
 
 jobs:
   build:
+    # Classroom fork: only the original yfinance repo publishes its docs.
+    # In a fork this job is skipped, so merging to main never deploys anything.
+    if: github.repository == 'ranaroussi/yfinance'
     runs-on: ubuntu-latest
     permissions:
       contents: write

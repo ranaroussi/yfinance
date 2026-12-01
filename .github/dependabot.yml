@@ -1,7 +1,27 @@
 version: 2
 updates:
 
+# Updates the pinned GitHub Actions (the long SHAs in our workflow files).
 - package-ecosystem: "github-actions"
   directory: "/"
   schedule:
     interval: "weekly"
+  # Wait 7 days after a new release before suggesting it.
+  # A bad release is usually found and pulled within that time.
+  cooldown:
+    default-days: 7
+
+# Classroom: also update the Python packages in requirements.txt,
+# so students can see and review "Bump ... from ... to ..." pull requests.
+- package-ecosystem: "pip"
+  directory: "/"
+  schedule:
+    interval: "weekly"
+  cooldown:
+    default-days: 7
+  # One pull request for all Python updates instead of one per package.
+  groups:
+    python-packages:
+      patterns:
+        - "*"
+  open-pull-requests-limit: 5

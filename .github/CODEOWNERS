@@ -1,0 +1,10 @@
+# Who must review changes to which files.
+# GitHub asks these people for a review automatically when a pull request
+# touches a matching path. With the ruleset option "Require review from
+# Code Owners", the pull request can't be merged without their approval.
+#
+# Using your own fork? Replace @OskarsZerbis with your own GitHub username.
+
+# Workflows and security settings are the most sensitive files in the repo.
+/.github/        @OskarsZerbis
+/SECURITY.md     @OskarsZerbis
