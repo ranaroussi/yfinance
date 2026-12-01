@@ -4,6 +4,7 @@ import json
 import numbers
 import numpy as _np
 import pandas as pd
+import warnings
 
 from yfinance import utils
 from yfinance.config import YfConfig
@@ -511,7 +512,6 @@ class Quote:
 
         self._info = None
         self._retired_info = None
-        self._sustainability = None
         self._recommendations = None
         self._upgrades_downgrades = None
         self._calendar = None
@@ -533,19 +533,8 @@ class Quote:
 
     @property
     def sustainability(self) -> pd.DataFrame:
-        if self._sustainability is None:
-            result = self._fetch(modules=['esgScores'])
-            if result is None:
-                self._sustainability = pd.DataFrame()
-            else:
-                try:
-                    data = result["quoteSummary"]["result"][0]
-                except (KeyError, IndexError):
-                    if not YfConfig.debug.hide_exceptions:
-                        raise
-                    raise YFDataException(f"Failed to parse json response from Yahoo Finance: {result}")
-                self._sustainability = pd.DataFrame(data)
-        return self._sustainability
+        warnings.warn("'Ticker.sustainability' is deprecated: Yahoo no longer provides ESG data.", DeprecationWarning)
+        return pd.DataFrame()
 
     @property
     def recommendations(self) -> pd.DataFrame:
