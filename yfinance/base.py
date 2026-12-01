@@ -159,7 +159,7 @@ class TickerBase:
 
     def _lazy_load_price_history(self):
         if self._price_history is None:
-            self._price_history = PriceHistory(self._data, self.ticker, self._get_ticker_tz(timeout=10))
+            self._price_history = PriceHistory(self._data, self.ticker, self._get_ticker_tz)
         return self._price_history
 
     def _get_ticker_tz(self, timeout):
@@ -183,10 +183,10 @@ class TickerBase:
                     # ... but limit. If _fetch_ticker_tz() always
                     # failing then bigger problem.
                     _tz_info_fetch_ctr += 1
-                    for k in ['exchangeTimezoneName', 'timeZoneFullName']:
-                        if k in self.info:
-                            tz = self.info[k]
-                            break
+                    # v7 quote only, not the full info: one request, with the caller's timeout
+                    quote = self._quote._fetch_additional_info(timeout) or {}
+                    results = quote.get('quoteResponse', {}).get('result') or [{}]
+                    tz = results[0].get('exchangeTimezoneName')
             if utils.is_valid_timezone(tz):
                 c.store(self.ticker, tz)
             else:

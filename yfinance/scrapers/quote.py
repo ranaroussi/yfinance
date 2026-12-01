@@ -8,7 +8,7 @@ import pandas as pd
 from yfinance import utils
 from yfinance.config import YfConfig
 from yfinance.const import quote_summary_valid_modules, _BASE_URL_, _QUERY1_URL_
-from yfinance.data import YfData
+from yfinance.data import YfData, _DEFAULT_TIMEOUT
 from yfinance.exceptions import YFDataException, YFException
 from yfinance.scrapers.history import _CURRENCY_CONVERSIONS
 
@@ -689,10 +689,10 @@ class Quote:
             return None
         return result
 
-    def _fetch_additional_info(self):
+    def _fetch_additional_info(self, timeout):
         params_dict = {"symbols": self._symbol, "formatted": "false", "lang": YfConfig.locale.lang, "region": YfConfig.locale.region}
         try:
-            result = self._data.get_raw_json(f"{_QUERY1_URL_}/v7/finance/quote?", params=params_dict)
+            result = self._data.get_raw_json(f"{_QUERY1_URL_}/v7/finance/quote?", params=params_dict, timeout=timeout)
         except HTTPError as e:
             if not YfConfig.debug.hide_exceptions:
                 raise
@@ -706,7 +706,7 @@ class Quote:
         self._already_fetched = True
         modules = ['financialData', 'quoteType', 'defaultKeyStatistics', 'assetProfile', 'summaryDetail']
         result = self._fetch(modules=modules)
-        additional_info = self._fetch_additional_info()
+        additional_info = self._fetch_additional_info(_DEFAULT_TIMEOUT)
 
         if result is None:
             result = {}
