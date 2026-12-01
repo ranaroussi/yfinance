@@ -39,7 +39,7 @@ class TestCookieFetchDegradation(_DegradeTestBase):
         # not abort the eventual data request.
         self.data._session.get = mock.MagicMock(
             side_effect=requests.exceptions.Timeout("curl: (28) Connection timed out"))
-        self.assertFalse(self.data._get_cookie_basic())
+        self.assertFalse(self.data._get_cookie_basic(timeout=30))
 
     def test_getcrumb_429_degrades_to_no_crumb_request(self):
         # getcrumb returning 429 must not abort the request: chart API
