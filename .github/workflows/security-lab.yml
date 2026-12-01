@@ -1,49 +1,51 @@
-# This is the workflow we use in class. Follow the jobs in Actions to see what each check does.
-# GitHub calls one execution a run. A job is a group of steps on a temporary computer.
-# uses calls a reusable action. run executes commands.
+# Security Lab: the workflow we use in class.
+# A "run" is one go of this whole file. A "job" is a list of steps on a fresh computer from GitHub.
+# "uses:" runs a ready-made action someone else wrote. "run:" runs our own commands.
 name: Security Lab
 
-# We start the lab by hand so the whole class can follow the same run.
+# It only starts when you press "Run workflow" in the Actions tab. Nothing runs by itself.
 on:
   workflow_dispatch:
     inputs:
-      # Tick this box if you want to see a finding for a made-up token.
+      # Tick this box to see what Gitleaks shows when it finds a key. The key is fake.
       show_gitleaks_demo:
         description: Show a Gitleaks finding using a fake classroom token
         type: boolean
         default: false
 
-# Start with read-only access. Each job asks for extra access only if it needs it.
+# By default every job can only read the code. A job that needs more asks for it below.
 permissions:
   contents: read
 
 jobs:
-  # Gitleaks looks for things that resemble passwords, tokens, or API keys.
+  # Job 1: Gitleaks looks for passwords, tokens and API keys that ended up in the code.
   gitleaks:
     name: Gitleaks - Secret Scan
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        # The long commit ID pins the exact action code. The version comment is for readability.
+        # The long ID is a commit SHA. It points to one exact version of the action, and nobody
+        # can change what it points to. "# v6.0.2" at the end is just a note for us.
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          # Get the full history because old commits can still contain a leaked key.
+          # Download all old commits too. A key deleted last year is still in the history.
           fetch-depth: 0
-          # Keep the checkout credential out of Git config for later steps.
+          # Don't leave GitHub's login token on the computer after the download.
           persist-credentials: false
 
-      # This scans the real repository. The next step is a separate classroom example.
+      # This scans our real code. The step after it is only a demo.
       - name: Run Gitleaks
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
-          # Keep findings out of PR comments and the downloadable report.
+          # Don't post findings as comments or save them as a download.
+          # Read them in the run Summary instead.
           GITLEAKS_ENABLE_COMMENTS: 'false'
           GITLEAKS_ENABLE_UPLOAD_ARTIFACT: 'false'
 
-      # A successful demo means we found the expected fake marker.
-      # Look in the run Summary for the rule, file, and line. The value stays hidden.
+      # Demo: we plant a fake key and check that Gitleaks catches it. Green means it did.
+      # The run Summary shows the rule, file and line, but never the key itself.
       - name: Show a synthetic Gitleaks finding
         if: ${{ inputs.show_gitleaks_demo }}
         run: |
@@ -77,16 +79,15 @@ jobs:
             jq -r '.[] | "| \(.RuleID) | \(.File | split("/") | last) | \(.StartLine) |"' "$report"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Trivy checks the Python packages we installed against known vulnerabilities.
+  # Job 2: Trivy checks our Python packages against a public list of known security holes (CVEs).
   trivy:
     name: Trivy - Python Dependency Scan
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # This lets Trivy send its findings to GitHub Code scanning.
-      security-events: write
+      security-events: write # lets Trivy put its findings in the Security tab
     outputs:
-      # Pass the report download ID to the signing job only if the SBOM was generated.
+      # Tell job 3 where the saved reports are, but only if the SBOM was made.
       sbom_artifact_id: ${{ steps.sbom.outcome == 'success' && steps.upload-trivy-report.outputs.artifact-id || '' }}
     steps:
       - name: Checkout repository
@@ -99,7 +100,8 @@ jobs:
         with:
           python-version: '3.12'
 
-      # pip freeze records the exact versions, including packages pulled in by other packages.
+      # Install the packages, then write down the exact version of each one. That includes the
+      # packages they pull in themselves. Trivy scans this list.
       - name: Resolve Python dependencies
         run: |
           python -m venv "$RUNNER_TEMP/yfinance-venv"
@@ -108,7 +110,7 @@ jobs:
           "$lab_python" -m pip install -r requirements.txt
           "$lab_python" -m pip freeze > "$RUNNER_TEMP/yfinance-scan/requirements.txt"
 
-      # Same scan input, two reports. The text file is for us to read.
+      # Report 1: a plain text table for people to read.
       - name: Run Trivy table report
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -121,7 +123,7 @@ jobs:
           output: trivy-report.txt
           exit-code: '0'
 
-      # SARIF is the file format GitHub reads to show findings under Code scanning.
+      # Report 2: the same results as a SARIF file, the format GitHub needs for the Security tab.
       - name: Run Trivy SARIF report
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -135,8 +137,8 @@ jobs:
           output: trivy-results.sarif
           exit-code: '0'
 
-      # SBOM means Software Bill of Materials. Think of it as the ingredients list.
-      # CycloneDX is the format we use to list the packages and their installed versions.
+      # SBOM = Software Bill of Materials: every package and version we installed,
+      # like the ingredients list on food. CycloneDX is a common file format for it.
       - name: Generate the Python dependency SBOM
         id: sbom
         run: |
@@ -145,7 +147,8 @@ jobs:
           jq -e '.bomFormat == "CycloneDX" and (.components | length > 0)' "$sbom_path" > /dev/null
           mv "$sbom_path" sbom.cdx.json
 
-      # An artifact is a file we can download from the run. Save reports before the pass/fail check.
+      # Save the reports so you can download them from the run page, under "Artifacts".
+      # We save them first so we still have them if the next step fails.
       - name: Upload Trivy report artifact
         id: upload-trivy-report
         if: ${{ !cancelled() && hashFiles('trivy-report.txt') != '' && hashFiles('trivy-results.sarif') != '' }}
@@ -158,7 +161,7 @@ jobs:
             trivy-results.sarif
             sbom.cdx.json
 
-      # Our lab rule is to report High findings and fail the job for Critical findings.
+      # Our rule: High problems are only reported. A Critical problem turns this job red.
       - name: Fail on critical Python dependency vulnerabilities
         if: ${{ !cancelled() && steps.upload-trivy-report.outcome == 'success' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -170,14 +173,15 @@ jobs:
           severity: CRITICAL
           exit-code: '1'
 
-      # Publish the findings even if the Critical check failed, as long as the report exists.
+      # Send the findings to the Security tab. This still happens if the step above failed.
       - name: Upload Trivy SARIF to GitHub Code scanning
         if: ${{ !cancelled() && hashFiles('trivy-results.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: trivy-results.sarif
 
-  # An attestation is a signed record of where this exact SBOM file came from.
+  # Job 3: sign the SBOM. GitHub saves a record saying "this exact file came from this
+  # workflow, in this run". Anyone can check later that the file was not changed.
   attest-sbom:
     name: Attest - Python SBOM Provenance
     runs-on: ubuntu-latest
@@ -185,11 +189,10 @@ jobs:
     if: ${{ !cancelled() && needs.trivy.outputs.sbom_artifact_id != '' }}
     permissions:
       contents: read
-      # Only this job needs a short-lived GitHub identity token and permission to publish the record.
-      id-token: write
-      attestations: write
+      id-token: write # a short-lived ID card from GitHub, used for signing
+      attestations: write # lets the job save the signed record
     steps:
-      # Use the report from this run. The signature is tied to the exact SBOM file we downloaded.
+      # Get the SBOM that job 2 made in this same run.
       - name: Download the Trivy report and SBOM
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -200,7 +203,8 @@ jobs:
         with:
           subject-path: sbom.cdx.json
 
-  # ZAP Baseline checks the responses from a running site. We start a tiny site for this job.
+  # Job 4: ZAP visits a running website and checks its answers for common problems.
+  # We start a tiny demo site just for this job.
   zap:
     name: ZAP - Local Demo Website Scan
     runs-on: ubuntu-latest
@@ -215,7 +219,8 @@ jobs:
         with:
           python-version: '3.12'
 
-      # Flask runs on this temporary computer. We escape the ticker so it appears as text on the page.
+      # Start a small Flask website on this computer. escape() makes sure anything typed
+      # into ?ticker= is shown as plain text and never runs as code.
       - name: Create and start the demo website
         run: |
           cat > "$RUNNER_TEMP/zap-demo.py" <<'PYTHON'
@@ -248,15 +253,16 @@ jobs:
           cat "$RUNNER_TEMP/zap-demo.log"
           exit 1
 
-      # This is a passive scan. Download zap-report to review the warnings after the run.
+      # "Baseline" means ZAP only looks, it does not attack.
+      # Download zap-report from the run page to read the warnings.
       - name: Run ZAP Baseline
         uses: zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0
         with:
           target: 'http://127.0.0.1:8080/'
-          # The digest pins the scanner image. The commit above pins the action running it.
-          # Official ZAP stable image v2.17.0, published on Docker Hub.
+          # The sha256 ID pins the exact ZAP program: the official 2.17.0 image from Docker Hub.
+          # The commit SHA on the "uses:" line pins the action that starts it.
           docker_name: 'docker.io/zaproxy/zap-stable@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af'
-          # We keep warnings advisory and automatic issue creation off for this demo.
+          # Warnings don't fail the job, and ZAP won't open GitHub issues. It's only a demo.
           fail_action: false
           allow_issue_writing: false
           artifact_name: zap-report
