@@ -33,6 +33,7 @@ import numpy as _np
 from ._http import new_session
 
 from . import Ticker, utils
+from ._backend import df_to_backend
 from .data import YfData
 from .config import YfConfig
 from .const import period_default
@@ -131,7 +132,7 @@ def download(tickers, start=None, end=None, actions=False, threads=True,
         multi_level_index: bool
             Optional. Always return a MultiIndex DataFrame? Default is True
     """
-    return _download_impl(
+    data = _download_impl(
         _DownloadCtx(),
         tickers, start=start, end=end, actions=actions, threads=threads,
         ignore_tz=ignore_tz, group_by=group_by, auto_adjust=auto_adjust,
@@ -139,6 +140,7 @@ def download(tickers, start=None, end=None, actions=False, threads=True,
         period=period, interval=interval, prepost=prepost, rounding=rounding,
         timeout=timeout, session=session, multi_level_index=multi_level_index,
     )
+    return df_to_backend(data)
 
 
 def _download_impl(ctx, tickers, start=None, end=None, actions=False, threads=True,
@@ -382,7 +384,7 @@ def _download_one(ctx, ticker, start=None, end=None,
     YfConfig.network.hide_exceptions = False
     try:
         tkr = Ticker(ticker)
-        data = tkr.history(
+        data = tkr._history_pd(
             period=period, interval=interval,
             start=start, end=end, prepost=prepost,
             actions=actions, auto_adjust=auto_adjust,

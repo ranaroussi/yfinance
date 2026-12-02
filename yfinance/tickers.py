@@ -21,9 +21,8 @@
 
 from __future__ import print_function
 
-import pandas as _pd
-
 from . import Ticker, multi
+from ._backend import DataFrameLike, df_to_backend
 from .live import WebSocket
 from .data import YfData
 from .const import period_default
@@ -68,19 +67,19 @@ class Tickers:
                  threads=True, group_by='column', progress=True,
                  timeout=10, **kwargs):
 
-        data = multi.download(self.symbols,
-                              start=start, end=end,
-                              actions=actions,
-                              auto_adjust=auto_adjust,
-                              repair=repair,
-                              period=period,
-                              interval=interval,
-                              prepost=prepost,
-                              group_by='ticker',
-                              threads=threads,
-                              progress=progress,
-                              timeout=timeout,
-                              **kwargs)
+        data = multi._download_impl(multi._DownloadCtx(), self.symbols,
+                                    start=start, end=end,
+                                    actions=actions,
+                                    auto_adjust=auto_adjust,
+                                    repair=repair,
+                                    period=period,
+                                    interval=interval,
+                                    prepost=prepost,
+                                    group_by='ticker',
+                                    threads=threads,
+                                    progress=progress,
+                                    timeout=timeout,
+                                    **kwargs)
 
         for symbol in self.symbols:
             self.tickers.get(symbol, {})._history = data[symbol]
@@ -89,7 +88,7 @@ class Tickers:
             data.columns = data.columns.swaplevel(0, 1)
             data = data.sort_index(level=0, axis=1)
 
-        return data
+        return df_to_backend(data)
 
     @property
     def info(self) -> dict:
@@ -111,19 +110,19 @@ class Tickers:
         return self._get_attr('info', threads, progress)
 
     @property
-    def calendar(self) -> _pd.DataFrame:
+    def calendar(self) -> DataFrameLike:
         """
         Returns a DataFrame of events, earnings, and dividends, one row per ticker
         """
         return self.get_calendar()
 
-    def get_calendar(self, threads=True, progress=False) -> _pd.DataFrame:
+    def get_calendar(self, threads=True, progress=False) -> DataFrameLike:
         """
         Returns a DataFrame indexed by ticker. A ticker without calendar
         or that failed to fetch is a row of NaN.
         Parameters are the same as get_info().
         """
-        return self._get_attr('calendar', threads, progress)
+        return df_to_backend(self._get_attr('calendar', threads, progress), index_as_column='Ticker')
 
     def _get_attr(self, attr_name, threads, progress):
         results = multi._attr_impl(multi._AttrCtx(), self.tickers, attr_name,
