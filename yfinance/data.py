@@ -214,8 +214,9 @@ class YfData(metaclass=SingletonMeta):
         domain = list(cookies.keys())[0]
         cookie = cookies[domain]['/']['A3']
         expiry_ts = cookie.expires
-        if expiry_ts > 2e9:
-            # convert ms to s
+        if expiry_ts > 1e11:
+            # convert ms to s. A timestamp in seconds stays below 1e11 until
+            # the year 5138; in milliseconds it has been above it since 1973.
             expiry_ts //= 1e3
         expiry_dt = datetime.datetime.fromtimestamp(expiry_ts, tz=datetime.timezone.utc)
         expired = expiry_dt < datetime.datetime.now(datetime.timezone.utc)
