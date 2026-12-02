@@ -3,16 +3,16 @@ name: Pytest
 on:
   pull_request:
     branches:
-      - master
       - main
       - dev
 
+permissions:
+  contents: read
+
 jobs:
-  test:
+  offline:
+    # Deterministic tests with no Yahoo access.
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.6", "3.7", "3.8", "3.9", "3.10", "3.11", "3.12", "3.13"]
 
     steps:
     - name: Checkout code
@@ -29,14 +29,24 @@ jobs:
         enable-cache: true
         cache-dependency-glob: "pyproject.toml"
 
-    - name: Set up Python ${{ matrix.python-version }}
-      run: uv python install ${{ matrix.python-version }}
+    - name: Set up Python
+      run: uv python install 3.12
 
     - name: Create virtual environment
       run: uv venv
 
     - name: Install dependencies
-      run: uv pip install -e ".[dev]"
+      # repair extra: offline price-repair tests run the scipy/sklearn path.
+      run: uv pip install -e ".[dev,repair]"
 
-    - name: Run tests
-      run: uv run pytest tests/ -x -q --tb=short --ignore=tests/test_price_repair.py
+    - name: Run offline tests
+      # Cache tests need their own process: they mutate global cache state.
+      run: >
+        uv run pytest -m "not network"
+        --ignore tests/test_cache.py
+        --ignore tests/test_cache_noperms.py
+
+    - name: Run cache tests
+      run: |
+        uv run pytest -m "not network" tests/test_cache.py
+        uv run pytest -m "not network" tests/test_cache_noperms.py

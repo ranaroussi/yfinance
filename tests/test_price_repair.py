@@ -2,6 +2,7 @@ from tests.context import yfinance as yf
 from tests.context import session_gbl
 
 import unittest
+import pytest
 from unittest import mock
 
 import os
@@ -10,6 +11,7 @@ import numpy as _np
 import pandas as _pd
 
 
+@pytest.mark.network
 class TestPriceRepairAssumptions(unittest.TestCase):
     session = None
 
@@ -92,6 +94,7 @@ class TestPriceRepairAssumptions(unittest.TestCase):
 
 
 
+@pytest.mark.network
 class TestPriceRepair(unittest.TestCase):
     session = None
 

@@ -1,6 +1,10 @@
 import unittest
 
+import pytest
+
 from tests.context import yfinance as yf
+
+pytestmark = pytest.mark.network
 
 
 class TestSearch(unittest.TestCase):
