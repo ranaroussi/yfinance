@@ -4,6 +4,7 @@ import os as _os
 import platformdirs as _ad
 import atexit as _atexit
 import datetime as _dt
+import time as _time
 import io as _io
 import json as _json
 import pickle as _pkl
@@ -126,6 +127,9 @@ class _TzCache:
         return self.db
 
     def initialise(self):
+        _initialise_retrying_locked(self)
+
+    def _initialise(self):
         if self.initialised != -1:
             return
 
@@ -397,6 +401,9 @@ class _CookieCache:
         return self.db
 
     def initialise(self):
+        _initialise_retrying_locked(self)
+
+    def _initialise(self):
         if self.initialised != -1:
             return
 
@@ -619,6 +626,9 @@ class _ISINCache:
         return self.db
 
     def initialise(self):
+        _initialise_retrying_locked(self)
+
+    def _initialise(self):
         if self.initialised != -1:
             return
 
@@ -692,6 +702,26 @@ class _ISINCache:
 
 def get_isin_cache():
     return _ISINCacheManager.get_isin_cache()
+
+
+def _initialise_retrying_locked(cache):
+    """Processes started together race to create the cache file, and SQLite
+    answers the losers with 'database is locked' at once, without waiting for
+    the timeout. That is retried. Any other error, or a database still locked
+    after the retries, is raised as before."""
+    attempts = 10
+    for attempt in range(1, attempts + 1):
+        try:
+            cache._initialise()
+            return
+        except _peewee.OperationalError as e:
+            if 'locked' not in str(e) or attempt == attempts:
+                raise
+            try:
+                cache.db.close()
+            except Exception:
+                pass
+            _time.sleep(0.05 * attempt)
 
 
 # --------------
