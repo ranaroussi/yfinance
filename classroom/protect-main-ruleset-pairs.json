@@ -1,5 +1,5 @@
 {
-  "name": "Protect main",
+  "name": "Protect main (pairs)",
   "target": "branch",
   "enforcement": "active",
   "conditions": {

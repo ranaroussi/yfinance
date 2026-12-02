@@ -1,3 +1,5 @@
+# zizmor checks our workflow files for risky settings, like a token left on the
+# disk or a value pasted straight into a shell command.
 name: zizmor
 
 on:
@@ -6,20 +8,38 @@ on:
   pull_request:
     branches: [main]
 
+permissions: {}
+
 jobs:
   zizmor:
     runs-on: ubuntu-latest
     permissions:
-      security-events: write
+      security-events: write # lets the first step put findings in the Security tab
       contents: read
     steps:
       - name: Checkout
-        # Verify: curl -s "https://api.github.com/repos/actions/checkout/commits?sha=v6&until=$(date -u -d '7 days ago' '+%Y-%m-%dT%H:%M:%SZ')&per_page=1" | jq -r '.[0].sha'
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        # Verify: git ls-remote https://github.com/actions/checkout refs/tags/v6.0.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - name: Run zizmor
+
+      # Step 1: send the findings to Security -> Code scanning, so you can read them
+      # there and next to the changed line in a pull request. This step stays green.
+      - name: Report findings to Code scanning
         # Verify: git ls-remote https://github.com/zizmorcore/zizmor-action refs/tags/v0.9.2
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
+          version: "1.33.1" # the exact zizmor version, pinned like everything else
           token: ${{ github.token }}
+
+      # Step 2: run the same check again, but now a finding turns the job red.
+      # "zizmor" is a required check in the ruleset, so a red job blocks the merge.
+      # Only Low and worse count: "informational" notes are tips, not problems.
+      - name: Fail if there are findings
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: "1.33.1"
+          token: ${{ github.token }}
+          advanced-security: false
+          annotations: true
+          min-severity: low

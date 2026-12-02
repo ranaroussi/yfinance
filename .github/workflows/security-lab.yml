@@ -26,10 +26,11 @@ on:
         type: boolean
         default: false
 
-# If you push again to the same pull request, stop the old run and start a new one.
-# Runs on main are never stopped, so a signing job can't be cut off halfway.
+# Only one run per pull request: a new push cancels the old, unfinished run.
+# Runs on main (merge, Monday, button) each get their own group, so none is
+# dropped and every merge gets its own scan and signed record.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # By default every job can only read the code. A job that needs more asks for it below.
