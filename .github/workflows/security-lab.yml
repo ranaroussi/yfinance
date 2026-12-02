@@ -3,8 +3,21 @@
 # "uses:" runs a ready-made action someone else wrote. "run:" runs our own commands.
 name: Security Lab
 
-# It only starts when you press "Run workflow" in the Actions tab. Nothing runs by itself.
+# When does the lab run?
 on:
+  # 1. On every pull request to main. This is the most important one:
+  #    problems are found BEFORE the change reaches main, and a red job blocks the merge.
+  pull_request:
+    branches: [main]
+  # 2. After every merge (push) to main. Only here is the SBOM signed,
+  #    because only reviewed code on main should get a signed record.
+  push:
+    branches: [main]
+  # 3. Every Monday at 04:00 UTC. New CVEs are published every day,
+  #    even when nobody changes our code.
+  schedule:
+    - cron: "0 4 * * 1"
+  # 4. By hand, with the "Run workflow" button. We use this in class.
   workflow_dispatch:
     inputs:
       # Tick this box to see what Gitleaks shows when it finds a key. The key is fake.
@@ -12,6 +25,12 @@ on:
         description: Show a Gitleaks finding using a fake classroom token
         type: boolean
         default: false
+
+# If you push again to the same pull request, stop the old run and start a new one.
+# Runs on main are never stopped, so a signing job can't be cut off halfway.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # By default every job can only read the code. A job that needs more asks for it below.
 permissions:
@@ -22,6 +41,9 @@ jobs:
   gitleaks:
     name: Gitleaks - Secret Scan
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read # on a pull request, Gitleaks asks GitHub which commits to scan
     steps:
       - name: Checkout repository
         # The long ID is a commit SHA. It points to one exact version of the action, and nobody
@@ -186,7 +208,8 @@ jobs:
     name: Attest - Python SBOM Provenance
     runs-on: ubuntu-latest
     needs: trivy
-    if: ${{ !cancelled() && needs.trivy.outputs.sbom_artifact_id != '' }}
+    # Only on main, after a merge or a button press. Never on a pull request.
+    if: ${{ !cancelled() && needs.trivy.outputs.sbom_artifact_id != '' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     permissions:
       contents: read
       id-token: write # a short-lived ID card from GitHub, used for signing
