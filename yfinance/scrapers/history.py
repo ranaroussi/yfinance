@@ -856,9 +856,9 @@ class PriceHistory:
         
         if target_interval == '1wk':
             if period == 'ytd':
-                resample_period = '7D'  # was 'W'
-                year_start = pd.Timestamp(f"{_datetime.datetime.now().year}-01-01")
-                origin = year_start.tz_localize(df.index.tz)
+                # Yahoo starts ytd weeks on the weekday of Jan 1st
+                year_start = _datetime.date(_datetime.datetime.now().year, 1, 1)
+                resample_period = f"W-{year_start.strftime('%a').upper()}"
             else:
                 resample_period = 'W-MON'
         elif target_interval == '5d':

@@ -799,6 +799,17 @@ class TestPriceRepair(unittest.TestCase):
             raise
 
 
+class TestResample(unittest.TestCase):
+    def test_resample_ytd_weekly_starts_jan_1(self):
+        # Data starts after the Jan 1st holiday, weeks must still start on Jan 1st's weekday
+        jan1 = _pd.Timestamp(f"{_dt.datetime.now().year}-01-01")
+        idx = _pd.bdate_range(jan1 + _pd.Timedelta(days=1), periods=15, tz="America/New_York")
+        df = _pd.DataFrame({c: 1.0 for c in ["Open", "High", "Low", "Close", "Volume", "Dividends", "Stock Splits"]}, index=idx)
+        ph = yf.scrapers.history.PriceHistory(None, "TEST", "America/New_York", session=object())
+        df2 = ph._resample(df, "1d", "1wk", "ytd")
+        self.assertTrue((df2.index.weekday == jan1.weekday()).all())
+
+
 class TestDividendsConvertFx(unittest.TestCase):
     def test_dividends_convert_fx_to_usd(self):
         # Yahoo FX ticker "XXX=X" = units of XXX per 1 USD.
