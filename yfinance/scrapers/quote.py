@@ -514,6 +514,7 @@ class Quote:
         self._retired_info = None
         self._recommendations = None
         self._upgrades_downgrades = None
+        self._top_analysts = None
         self._calendar = None
         self._sec_filings = None
         self._corporate_actions = None
@@ -573,6 +574,46 @@ class Quote:
                         raise
                     raise YFDataException(f"Failed to parse json response from Yahoo Finance: {result}")
         return self._upgrades_downgrades
+
+    @property
+    def top_analysts(self) -> pd.DataFrame:
+        if self._top_analysts is None:
+            self._top_analysts = self._fetch_top_analysts()
+        return self._top_analysts
+
+    def _fetch_top_analysts(self) -> pd.DataFrame:
+        # Same request as the "Top Analysts" table on the quote's analyst-insights page
+        items = []
+        while True:
+            params = {"symbol": self._symbol, "limit": 100, "offset": len(items),  # Yahoo caps limit at 100
+                      "order_by": "fin_score", "desc": "true", "exclude_noncurrent": "true"}
+            try:
+                result = self._data.get_raw_json(f"{_QUERY1_URL_}/v2/ratings/", params=params)
+            except HTTPError as e:
+                if not YfConfig.debug.hide_exceptions:
+                    raise
+                utils.get_yf_logger().error(str(e) + e.response.text)
+                return pd.DataFrame()
+            page = result.get("items") or []
+            items += page
+            if not page or len(items) >= result.get("total", 0):
+                break
+        if not items:
+            return pd.DataFrame()
+
+        def _score(item, key):
+            return (item.get(key) or {}).get("raw")
+
+        df = pd.DataFrame({
+            "Firm": [i.get("analyst") for i in items],
+            "Overall Score": [_score(i, "fin_score") for i in items],
+            "Direction Score": [_score(i, "dir") for i in items],
+            "Price Score": [_score(i, "pt") for i in items],
+            "Rating": [i.get("rating_current") for i in items],
+            "Price Target": [i.get("pt_current") for i in items],
+            "Date": pd.to_datetime([i.get("announcement_date") for i in items]),
+        })
+        return df.set_index("Firm")
 
     @property
     def calendar(self) -> dict:
