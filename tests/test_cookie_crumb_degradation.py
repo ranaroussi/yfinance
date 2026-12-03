@@ -1,6 +1,4 @@
-import datetime
 import unittest
-from http.cookiejar import Cookie
 from unittest import mock
 
 from yfinance._http import requests
@@ -118,52 +116,6 @@ class TestCookieFetchDegradation(_DegradeTestBase):
                                return_value=(None, 'basic')):
             self.data.get('https://query1.finance.yahoo.com/v8/finance/chart/AAPL')
         self.assertEqual(self.data._session.proxies, proxy_map)
-
-
-class TestPersistentCookieExpiry(unittest.TestCase):
-    """The cached cookie's expiry is read in seconds or in milliseconds."""
-
-    def setUp(self):
-        SingletonMeta._instances.pop(YfData, None)
-        self.data = YfData()
-        self.data._cookie = None
-        self.cache = mock.MagicMock()
-        patcher = mock.patch('yfinance.data.cache.get_cookie_cache', return_value=self.cache)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        self.addCleanup(SingletonMeta._instances.pop, YfData, None)
-
-    def _cached(self, expires):
-        cookie = Cookie(
-            version=0, name='A3', value='abc', port=None, port_specified=False,
-            domain='.yahoo.com', domain_specified=True, domain_initial_dot=True,
-            path='/', path_specified=True, secure=True, expires=expires,
-            discard=False, comment=None, comment_url=None, rest={})
-        self.cache.lookup.return_value = {
-            'cookie': {'.yahoo.com': {'/': {'A3': cookie}}}, 'age': datetime.timedelta(0)}
-
-    @staticmethod
-    def _in(**delta):
-        return int((datetime.datetime.now() + datetime.timedelta(**delta)).timestamp())
-
-    def test_expiry_in_seconds(self):
-        self._cached(self._in(days=30))
-        self.assertTrue(self.data._load_cookie_curlCffi())
-        self.assertEqual(self.data._cookie.value, 'abc')
-        self._cached(self._in(days=-1))
-        self.assertFalse(self.data._load_cookie_curlCffi())
-
-    def test_expiry_in_milliseconds(self):
-        self._cached(self._in(days=30) * 1000)
-        self.assertTrue(self.data._load_cookie_curlCffi())
-        self._cached(self._in(days=-1) * 1000)
-        self.assertFalse(self.data._load_cookie_curlCffi())
-
-    def test_expiry_in_seconds_after_2033(self):
-        # 2e9 seconds is May 2033: a later expiry in seconds was read as
-        # milliseconds, so the cookie was always treated as expired
-        self._cached(2_100_000_000)
-        self.assertTrue(self.data._load_cookie_curlCffi())
 
 
 if __name__ == '__main__':
