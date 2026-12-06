@@ -124,9 +124,10 @@ class Financials:
             name = "financials"
 
         keys = const.fundamentals_keys[name]
+        v2_keys = const.fundamentals_v2_fallback_keys.get(name, {})
 
         try:
-            return self._get_financials_time_series(timescale, keys)
+            return self._get_financials_time_series(timescale, keys, v2_keys)
         except Exception:
             if not YfConfig.debug.hide_exceptions:
                 raise
@@ -137,7 +138,7 @@ class Financials:
     # paths (notably WSL2, which silently drops the long single-shot URL).
     _CHUNK_KEYS = 60
 
-    def _get_financials_time_series(self, timescale, keys: list) -> pd.DataFrame:
+    def _get_financials_time_series(self, timescale, keys: list, v2_keys: dict = None) -> pd.DataFrame:
         timescale_translation = {"yearly": "annual", "quarterly": "quarterly", "trailing": "trailing"}
         timescale = timescale_translation[timescale]
 
@@ -194,6 +195,14 @@ class Financials:
 
         df.index = df.index.str.replace("^" + timescale, "", regex=True)
 
+        # Fill rows Yahoo left empty under their legacy name from dataIdV2 codes
+        if v2_keys:
+            missing = {k: code for k, code in v2_keys.items() if k not in df.index}
+            if missing:
+                df_v2 = self._fetch_v2_fallback_rows(ts_url_base, timescale, missing, period_qs)
+                if not df_v2.empty:
+                    df = pd.concat([df, df_v2], sort=False)  # columns sorted below
+
         # Ensure float type, not object
         for d in df.columns:
             df[d] = df[d].astype('float')
@@ -207,6 +216,38 @@ class Financials:
             df = df.iloc[:, [0]]
 
         return df
+
+    def _fetch_v2_fallback_rows(self, ts_url_base: str, timescale: str, missing: dict, period_qs: str) -> pd.DataFrame:
+        """Fetch rows by their dataIdV2 code. `missing` maps legacy key -> code.
+        Returns a DataFrame indexed by the legacy key, empty if nothing found.
+        Never raises: the legacy table is still valid without these rows."""
+        suffix = const.fundamentals_v2_period_suffix.get(timescale)
+        if suffix is None:
+            return pd.DataFrame()
+        code_to_key = {f"{code}_{suffix}": k for k, code in missing.items()}
+        url = ts_url_base + "&type=" + ",".join(code_to_key) + period_qs
+        try:
+            result = self._fetch_fundamentals_payload(url)
+        except Exception as e:
+            utils.get_yf_logger().debug(f"{self._symbol}: dataIdV2 fallback fetch failed: {e}")
+            return pd.DataFrame()
+
+        rows = {}
+        for x in result:
+            for type_name, key in code_to_key.items():
+                points = {}
+                for p in x.get(type_name) or []:
+                    if not p:
+                        continue
+                    # Same field the legacy rows use; some codes only have 'restatedValue'
+                    value = p.get("reportedValue") or p.get("restatedValue")
+                    if value and "raw" in value:
+                        points[pd.Timestamp(p["asOfDate"])] = value["raw"]
+                if points:
+                    rows[key] = points
+        if not rows:
+            return pd.DataFrame()
+        return pd.DataFrame.from_dict(rows, orient="index")
 
     def _fetch_fundamentals_chunked(self, ts_url_base: str, timescale: str, keys: list, period_qs: str) -> list:
         data_raw: list = []

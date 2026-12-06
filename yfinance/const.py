@@ -122,6 +122,22 @@ fundamentals_keys = {
                   "PaymentstoSuppliersforGoodsandServices", "ClassesofCashReceiptsfromOperatingActivities",
                   "OtherCashReceiptsfromOperatingActivities", "ReceiptsfromGovernmentGrants", "ReceiptsfromCustomers"]}
 
+# For some tickers (seen on NSE e.g. INFY.NS, TCS.NS) Yahoo returns these rows
+# empty under the legacy names above, but still serves them under its newer
+# "dataIdV2" codes (what finance.yahoo.com itself requests). Codes are the same
+# for every ticker. Each mapping was checked against the legacy values on
+# several US tickers where both are populated.
+fundamentals_v2_fallback_keys = {
+    'financials': {
+        "DilutedEPS": "EQ4P8",
+        "BasicEPS": "EQBQ4",
+        "DilutedAverageShares": "EQAFC",
+        "BasicAverageShares": "EQEZO",
+    },
+}
+# Legacy timescale prefix -> dataIdV2 period suffix
+fundamentals_v2_period_suffix = {"annual": "12M", "quarterly": "3M", "trailing": "TTM"}
+
 _PRICE_COLNAMES_ = ['Open', 'High', 'Low', 'Close', 'Adj Close']
 
 quote_summary_valid_modules = (

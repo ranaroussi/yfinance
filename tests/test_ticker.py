@@ -1033,6 +1033,54 @@ class TestTickerMiscFinancials(unittest.TestCase):
     def test_cash_flow_chunked_fallback_on_timeout(self):
         self._run_chunked_fallback_scenario("cash-flow", "get_cashflow")
 
+    def test_income_stmt_eps_v2_fallback(self):
+        """Issue #3083: for some tickers (e.g. INFY.NS) Yahoo returns EPS and
+        average-shares rows empty under their legacy names but serves them
+        under dataIdV2 codes. Those rows must be filled from the codes."""
+        from unittest.mock import patch, MagicMock
+        import json as _json
+        from yfinance import const
+        v2_map = const.fundamentals_v2_fallback_keys["financials"]
+        ts1, ts2 = 1711843200, 1743379200  # 2024-03-31, 2025-03-31
+        requested = []
+
+        def fake_cache_get(url=None, **kwargs):
+            requested.append(url)
+            type_keys = url.split("&type=")[1].split("&")[0].split(",")
+            result = []
+            for kf in type_keys:
+                entry = {"meta": {"symbol": ["INFY.NS"], "type": [kf]}}
+                if kf == "annualTotalRevenue":
+                    entry["timestamp"] = [ts1, ts2]
+                    entry[kf] = [{"asOfDate": "2024-03-31", "reportedValue": {"raw": 18.5e9}},
+                                 {"asOfDate": "2025-03-31", "reportedValue": {"raw": 19.3e9}}]
+                elif kf == v2_map["DilutedEPS"] + "_12M":
+                    entry["timestamp"] = [ts1, ts2]
+                    entry[kf] = [{"dataIdV2": kf[:5], "asOfDate": "2024-03-31", "restatedValue": {"raw": 0.76}},
+                                 {"dataIdV2": kf[:5], "asOfDate": "2025-03-31", "restatedValue": {"raw": 0.80}}]
+                # every other type: present in meta but no data, as Yahoo does
+                result.append(entry)
+            resp = MagicMock()
+            resp.text = _json.dumps({"timeseries": {"result": result}})
+            return resp
+
+        ticker = yf.Ticker("INFY.NS", session=self.session)
+        with patch.object(ticker._fundamentals.financials._data, "cache_get",
+                          side_effect=fake_cache_get):
+            data = ticker.get_income_stmt(pretty=False)
+
+        self.assertIn("TotalRevenue", data.index)
+        self.assertIn("DilutedEPS", data.index, "EPS not filled from dataIdV2 code")
+        self.assertEqual(data.loc["DilutedEPS", pd.Timestamp("2025-03-31")], 0.80)
+        self.assertEqual(data.loc["DilutedEPS", pd.Timestamp("2024-03-31")], 0.76)
+        # Codes with no data are not added as empty rows
+        self.assertNotIn("BasicEPS", data.index)
+        self.assertTrue(any(v2_map["DilutedEPS"] + "_12M" in u for u in requested),
+                        "dataIdV2 codes were not requested")
+        # Rows stay in Yahoo's display order
+        keys = const.fundamentals_keys["financials"]
+        self.assertEqual(list(data.index), [k for k in keys if k in data.index])
+
     def test_chunked_fallback_is_sticky(self):
         """After one timeout, subsequent fundamentals fetches must skip the
         fast path so a loop over tickers doesn't eat one timeout per ticker."""
