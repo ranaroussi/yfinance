@@ -138,7 +138,7 @@ class Financials:
     # paths (notably WSL2, which silently drops the long single-shot URL).
     _CHUNK_KEYS = 60
 
-    def _get_financials_time_series(self, timescale, keys: list, v2_keys: dict = None) -> pd.DataFrame:
+    def _get_financials_time_series(self, timescale, keys: list, v2_keys: dict | None = None) -> pd.DataFrame:
         timescale_translation = {"yearly": "annual", "quarterly": "quarterly", "trailing": "trailing"}
         timescale = timescale_translation[timescale]
 
