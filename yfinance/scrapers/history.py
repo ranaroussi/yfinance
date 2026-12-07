@@ -647,6 +647,25 @@ class PriceHistory:
         if interval != interval_user:
             df = self._resample(df, interval, interval_user, period_user)
 
+        # Clip rows to the range the caller asked for (#1272). Yahoo
+        # sometimes shifts the requested window -- e.g. when end is today
+        # it moves both bounds back a day -- and returns rows outside
+        # [start, end). This is range-clipping of Yahoo's response, not a
+        # fix for Yahoo's date shifting: rows outside the requested range
+        # are dropped, rows inside are untouched.
+        # The lower bound only applies to intraday and daily intervals: a
+        # weekly/monthly bar labelled before start still covers days inside
+        # the range, so dropping it would lose in-range data. The upper
+        # bound is safe for every interval: a bar labelled at or after end
+        # only covers days at or after end.
+        if not df.empty and (start is not None or end is not None):
+            if start is not None and (interval_user == "1d" or interval_user[-1] in ("m", "h")):
+                start_bound = pd.Timestamp(start, unit="s", tz="UTC")
+                df = df[df.index >= start_bound]
+            if end is not None and not df.empty:
+                end_bound = pd.Timestamp(end, unit="s", tz="UTC")
+                df = df[df.index < end_bound]
+
         if df.empty:
             msg = f'{self.ticker}: yfinance returning OHLC: EMPTY'
         elif len(df) == 1:
