@@ -594,5 +594,57 @@ class TestPriceHistory(unittest.TestCase):
         self.assertIn("(30m resampled from 15m)", msg)
 
 
+    def test_max_period_with_truncated_valid_ranges(self):
+        # Regression for #2014: Yahoo sometimes returns a truncated
+        # validRanges (e.g. ['1d', '5d']) for a ticker. history(period='max')
+        # converts 'max' to explicit period1/period2, so the stale period
+        # must not be validated against validRanges afterwards, or the
+        # request fails with YFInvalidPeriodError despite good data.
+        # Offline: the Yahoo chart response is faked, no network is used.
+        import json as _json
+        from yfinance.scrapers.history import PriceHistory
+
+        base = int(_dt.datetime(2024, 1, 2, 14, 30, tzinfo=_dt.timezone.utc).timestamp())
+        ts = [base + 86400 * i for i in range(5)]
+        chart = {"chart": {"result": [{
+            "meta": {
+                "currency": "USD", "symbol": "TEST", "exchangeName": "NMS",
+                "instrumentType": "EQUITY", "firstTradeDate": ts[0],
+                "regularMarketTime": ts[-1], "gmtoffset": -18000,
+                "timezone": "EST", "exchangeTimezoneName": "America/New_York",
+                "regularMarketPrice": 100.0, "chartPreviousClose": 99.0,
+                "dataGranularity": "1d", "range": "max",
+                "validRanges": ["1d", "5d"],
+            },
+            "timestamp": ts,
+            "indicators": {
+                "quote": [{"open": [100.0] * 5, "high": [101.0] * 5,
+                           "low": [99.0] * 5, "close": [100.5] * 5,
+                           "volume": [1000] * 5}],
+                "adjclose": [{"adjclose": [100.5] * 5}],
+            },
+        }], "error": None}}
+
+        class _FakeResp:
+            def __init__(self, payload):
+                self.text = _json.dumps(payload)
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        class _FakeData:
+            def get(self, url, params=None, timeout=None):
+                return _FakeResp(chart)
+
+            def cache_get(self, url, params=None, timeout=None):
+                return _FakeResp(chart)
+
+        ph = PriceHistory(_FakeData(), "TEST", "America/New_York")
+        df = ph.history(period="max", interval="1d", raise_errors=True)
+        self.assertEqual(len(df), 5)
+        self.assertAlmostEqual(df["Close"].iloc[0], 100.5)
+
+
 if __name__ == '__main__':
     unittest.main()

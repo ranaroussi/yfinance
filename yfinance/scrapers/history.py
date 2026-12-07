@@ -243,6 +243,11 @@ class PriceHistory:
                     else:
                         start = end - 3122064000  # 99 years
                     start += 5 # allow for processing time
+                    # 'max' is now explicit start/end: clear it so the
+                    # validRanges check below does not reject the request
+                    # when Yahoo returns a truncated validRanges (e.g.
+                    # ['1d', '5d']) that omits 'max' (#2014).
+                    period = None
             elif start and end:
                 raise ValueError("Setting period, start and end is nonsense. Set maximum 2 of them.")
             elif start or end:
