@@ -1874,6 +1874,22 @@ class TestTickerFundsData(unittest.TestCase):
             sector_weightings = ticker.funds_data.sector_weightings
             self.assertIsInstance(sector_weightings, dict)
 
+    def test_top_holdings_raw_values_unwrapped(self):
+        # Yahoo wraps these numbers as {"raw": ..., "fmt": ...}; the
+        # properties are typed Dict[str, float], so values must be floats,
+        # matching asset_classes which already unwraps "raw".
+        from yfinance.scrapers.funds import FundsData
+        funds = FundsData(None, "BND")
+        funds._parse_top_holdings({
+            "holdings": [{"symbol": "91282C", "holdingName": "US Treasury",
+                          "holdingPercent": {"raw": 0.05, "fmt": "5.00%"}}],
+            "bondRatings": [{"aaa": {"raw": 0.5, "fmt": "50.00%"}}],
+            "sectorWeightings": [{"realestate": {"raw": 0.1, "fmt": "10.00%"}}],
+        })
+        self.assertEqual(funds.bond_ratings, {"aaa": 0.5})
+        self.assertEqual(funds.sector_weightings, {"realestate": 0.1})
+        self.assertEqual(funds.top_holdings["Holding Percent"].tolist(), [0.05])
+
 class TestTickerValuationMeasures(unittest.TestCase):
 
     # Valuation measures now come from the fundamentals-timeseries API instead
