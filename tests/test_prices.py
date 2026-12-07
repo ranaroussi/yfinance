@@ -594,5 +594,78 @@ class TestPriceHistory(unittest.TestCase):
         self.assertIn("(30m resampled from 15m)", msg)
 
 
+class TestHistoryRangeClipping(unittest.TestCase):
+    # Offline tests for #1272: Yahoo sometimes shifts the requested window
+    # (e.g. when end is today it moves both bounds back a day) and returns
+    # rows outside [start, end). history() must clip those rows. The Yahoo
+    # response is mocked, so no network is needed.
+    def _history(self, rows, interval="1d", **kwargs):
+        from unittest.mock import Mock
+        from yfinance.scrapers.history import PriceHistory
+
+        tz = "America/New_York"
+        meta = {
+            "currency": "USD",
+            "exchangeTimezoneName": tz,
+            "instrumentType": "EQUITY",
+            "validRanges": ["1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ytd", "max"],
+            "dataGranularity": interval,
+            "priceHint": 2,
+        }
+        payload = {"chart": {"result": [{
+            "meta": meta,
+            "timestamp": [int(_pd.Timestamp(r[0]).tz_localize(tz).timestamp()) for r in rows],
+            "indicators": {"quote": [{
+                "open": [r[1] for r in rows], "high": [r[2] for r in rows],
+                "low": [r[3] for r in rows], "close": [r[4] for r in rows],
+                "volume": [r[5] for r in rows],
+            }], "adjclose": [{"adjclose": [r[4] for r in rows]}]},
+        }], "error": None}}
+        resp = Mock()
+        resp.text = "{}"
+        resp.json = Mock(return_value=payload)
+        data = Mock()
+        data.get = Mock(return_value=resp)
+        data.cache_get = Mock(return_value=resp)
+        ph = PriceHistory(data, "CRSR", tz, session=Mock())
+        return ph.history(interval=interval, **kwargs)
+
+    @staticmethod
+    def _row(ts, price=10.0):
+        return (ts, price, price + 1, price - 1, price + 0.5, 1000)
+
+    @staticmethod
+    def _dates(df):
+        return [str(d.date()) for d in df.index]
+
+    def test_issue_repro_returns_empty(self):
+        # start 2022-12-31, end 2023-01-01, Yahoo returns only 2022-12-30.
+        df = self._history([self._row("2022-12-30 09:30")],
+                           start="2022-12-31", end="2023-01-01")
+        self.assertTrue(df.empty)
+
+    def test_rows_clipped_to_requested_range(self):
+        rows = [self._row(f"2022-12-{d} 09:30", price=float(d)) for d in (28, 29, 30)]
+        rows += [self._row(f"2023-01-0{d} 09:30", price=float(10 + d)) for d in (2, 3, 4)]
+        df = self._history(rows, start="2022-12-30", end="2023-01-03")
+        self.assertEqual(self._dates(df), ["2022-12-30", "2023-01-02"])
+
+    def test_weekly_bar_before_start_is_kept(self):
+        # A weekly bar labelled before start still covers days inside the
+        # range, so the lower bound must not drop it; a bar labelled at or
+        # after end only covers days outside the range, so it is dropped.
+        rows = [self._row("2022-12-26 09:30", price=10.0),
+                self._row("2023-01-02 09:30", price=11.0),
+                self._row("2023-01-09 09:30", price=12.0)]
+        df = self._history(rows, interval="1wk", start="2022-12-28", end="2023-01-05")
+        self.assertEqual(self._dates(df), ["2022-12-26", "2023-01-02"])
+
+    def test_period_only_call_is_not_clipped(self):
+        rows = [self._row("2022-12-28 09:30", price=10.0),
+                self._row("2022-12-29 09:30", price=11.0)]
+        df = self._history(rows, period="5d")
+        self.assertEqual(self._dates(df), ["2022-12-28", "2022-12-29"])
+
+
 if __name__ == '__main__':
     unittest.main()
