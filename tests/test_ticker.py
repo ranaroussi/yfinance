@@ -1465,6 +1465,9 @@ class TestTickerInfo(unittest.TestCase):
     def test_fast_info(self):
         f = yf.Ticker("AAPL", session=self.session).fast_info
         for k in f:
+            # overnightPrice is only set outside regular trading hours
+            if k == "overnightPrice":
+                continue
             self.assertIsNotNone(f[k])
 
     def test_info(self):
@@ -2063,6 +2066,55 @@ class TestTickerValuationMeasuresPeriods(unittest.TestCase):
         self.assertListEqual(list(q1.columns), list(q2.columns))
 
 
+class TestFastInfoOvernight(unittest.TestCase):
+    # Offline tests for FastInfo.overnight_price (issue #2630).
+    # History is stubbed, no network is used. The price is the close
+    # of the latest 1h prepost bar, returned only when that bar is
+    # not a regular-hours bar.
+    def _fast_info(self, prepost, reg):
+        from yfinance.scrapers.quote import FastInfo
+        tkr = MagicMock()
+        tkr.history.side_effect = lambda **kwargs: prepost if kwargs.get("prepost") else reg
+        return FastInfo(tkr)
+
+    def _frame(self, stamps, closes):
+        idx = pd.DatetimeIndex(stamps, tz="America/New_York", name="Datetime")
+        return pd.DataFrame({"Close": closes}, index=idx)
+
+    def test_overnight_bar_returns_close(self):
+        reg = self._frame(["2026-12-04 15:30"], [345.69])
+        prepost = self._frame(["2026-12-04 15:30", "2026-12-07 04:00"], [345.69, 346.79])
+        f = self._fast_info(prepost, reg)
+        self.assertEqual(f.overnight_price, 346.79)
+        self.assertEqual(f["overnightPrice"], 346.79)
+        self.assertEqual(f["overnight_price"], 346.79)
+        self.assertIn("overnightPrice", f.keys())
+
+    def test_after_hours_bar_returns_close(self):
+        reg = self._frame(["2026-12-04 15:30"], [345.69])
+        prepost = self._frame(
+            ["2026-12-04 15:30", "2026-12-04 18:00"], [345.69, 346.40]
+        )
+        self.assertEqual(self._fast_info(prepost, reg).overnight_price, 346.40)
+
+    def test_regular_hours_returns_none(self):
+        reg = self._frame(["2026-12-04 14:30", "2026-12-04 15:30"], [345.0, 345.69])
+        prepost = self._frame(["2026-12-04 14:30", "2026-12-04 15:30"], [345.0, 345.69])
+        self.assertIsNone(self._fast_info(prepost, reg).overnight_price)
+
+    def test_no_extended_hours_returns_none(self):
+        # prepost == reg: the symbol never trades outside regular hours
+        reg = self._frame(["2026-12-04 15:30"], [345.69])
+        self.assertIsNone(self._fast_info(reg, reg).overnight_price)
+
+    def test_empty_prepost_returns_none(self):
+        empty = pd.DataFrame(
+            {"Close": []}, index=pd.DatetimeIndex([], tz="America/New_York")
+        )
+        reg = self._frame(["2026-12-04 15:30"], [345.69])
+        self.assertIsNone(self._fast_info(empty, reg).overnight_price)
+
+
 def suite():
     suite = unittest.TestSuite()
     suite.addTest(TestTicker('Test ticker'))
@@ -2074,6 +2126,7 @@ def suite():
     suite.addTest(TestTickerFundsData('Test Funds Data'))
     suite.addTest(TestTickerValuationMeasures('Test valuation measures'))
     suite.addTest(TestTickerValuationMeasuresPeriods('Test valuation measures periods'))
+    suite.addTest(TestFastInfoOvernight('Test fast_info overnight price'))
     return suite
 
 

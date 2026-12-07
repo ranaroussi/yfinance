@@ -72,6 +72,8 @@ class FastInfo:
 
         self._reg_prev_close = None
 
+        self._overnight_price = None
+
         self._50d_day_average = None
         self._200d_day_average = None
         self._year_high = None
@@ -87,7 +89,7 @@ class FastInfo:
         _properties = ["currency", "quote_type", "exchange", "timezone"]
         _properties += ["shares", "market_cap"]
         _properties += ["last_price", "previous_close", "open", "day_high", "day_low"]
-        _properties += ["regular_market_previous_close"]
+        _properties += ["regular_market_previous_close", "overnight_price"]
         _properties += ["last_volume"]
         _properties += ["fifty_day_average", "two_hundred_day_average", "ten_day_average_volume", "three_month_average_volume"]
         _properties += ["year_high", "year_low", "year_change"]
@@ -325,6 +327,25 @@ class FastInfo:
         else:
             self._reg_prev_close = float(prices["Close"].iloc[-2])
         return self._reg_prev_close
+
+    @property
+    def overnight_price(self):
+        # The quote Yahoo shows outside regular trading hours: the
+        # close of the most recent 1h prepost bar, when that bar is
+        # not a regular-hours bar. None while the market is open
+        # (the latest bar is then a regular-hours bar) and None
+        # when the symbol has no extended-hours trading at all.
+        if self._overnight_price is not None:
+            return self._overnight_price
+        prepost = self._get_1wk_1h_prepost_prices()
+        if prepost.empty:
+            return None
+        reg = self._get_1wk_1h_reg_prices()
+        if prepost.index[-1] in reg.index:
+            return None
+        price = float(prepost["Close"].iloc[-1])
+        self._overnight_price = None if _np.isnan(price) else price
+        return self._overnight_price
 
     @property
     def open(self):
