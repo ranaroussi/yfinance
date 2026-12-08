@@ -496,7 +496,9 @@ class PriceHistory:
         # 2) fix weird bug with Yahoo! - returning 60m for 30m bars
         if interval.lower() == "30m":
             logger.debug(f'{self.ticker}: resampling 30m OHLC from 15m')
-            quotes2 = quotes.resample('30min')
+            # Align bins with the session open, e.g. 09:15 in India
+            session_start = self._history_metadata.get('currentTradingPeriod', {}).get('regular', {}).get('start', 0)
+            quotes2 = quotes.resample('30min', offset=pd.Timedelta(seconds=session_start % 1800))
             quotes = pd.DataFrame(index=quotes2.last().index, data={
                 'Open': quotes2['Open'].first(),
                 'High': quotes2['High'].max(),
