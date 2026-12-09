@@ -496,9 +496,16 @@ class PriceHistory:
         # 2) fix weird bug with Yahoo! - returning 60m for 30m bars
         if interval.lower() == "30m":
             logger.debug(f'{self.ticker}: resampling 30m OHLC from 15m')
-            # Align bins with the session open, e.g. 09:15 in India
-            session_start = self._history_metadata.get('currentTradingPeriod', {}).get('regular', {}).get('start', 0)
-            quotes2 = quotes.resample('30min', offset=pd.Timedelta(seconds=session_start % 1800))
+            # Align bins with each day's session open, e.g. 09:15 in India
+            tps = self._history_metadata.get('tradingPeriods', [])
+            if isinstance(tps, dict):
+                # With prepost=True Yahoo can split periods into pre, regular and post
+                tps = tps.get('regular', [])
+            day_starts = {pd.Timestamp(day[0]['start'], unit='s', tz='UTC').tz_convert(tz_exchange).date(): day[0]['start'] for day in tps if day and 'start' in day[0]}
+            default_start = self._history_metadata.get('currentTradingPeriod', {}).get('regular', {}).get('start', 0)
+            dates = quotes.index.tz_localize('UTC').tz_convert(tz_exchange).date
+            offsets = pd.to_timedelta([day_starts.get(d, default_start) % 1800 for d in dates], unit='s')
+            quotes2 = quotes.groupby((quotes.index - offsets).floor('30min') + offsets)
             quotes = pd.DataFrame(index=quotes2.last().index, data={
                 'Open': quotes2['Open'].first(),
                 'High': quotes2['High'].max(),
@@ -507,9 +514,6 @@ class PriceHistory:
                 'Adj Close': quotes2['Adj Close'].last(),
                 'Volume': quotes2['Volume'].sum()
             })
-            # Drop 30m bins with no 15m bar, e.g. nights and weekends,
-            # else they appear as all-NaN rows when keepna=True
-            quotes = quotes[quotes2.size() > 0]
 
         if not self._history_metadata_formatted:
             self._history_metadata = utils.format_history_metadata(self._history_metadata)#, tradingPeriodsOnly=True)
