@@ -3,6 +3,7 @@ from tests.context import session_gbl
 
 import unittest
 from unittest import mock
+from types import SimpleNamespace
 
 import os
 import datetime as _dt
@@ -797,6 +798,37 @@ class TestPriceRepair(unittest.TestCase):
             print("- df_repair['Close']:")
             print(close_repair)
             raise
+
+
+class TestQuarterlyRepair(unittest.TestCase):
+    def test_explicit_dates_set_stable_quarter_boundary(self):
+        dates = _pd.bdate_range('2024-02-01', '2024-07-31', tz='UTC')
+        timestamps = [int(day.timestamp()) for day in dates]
+        prices = [100.0 + i / 10 for i in range(len(dates))]
+        quote = {column: prices for column in ('open', 'high', 'low', 'close')}
+        quote['volume'] = [100] * len(dates)
+        response = {'chart': {'error': None, 'result': [{
+            'meta': {'exchangeTimezoneName': 'UTC', 'currency': 'USD',
+                     'instrumentType': 'EQUITY', 'validRanges': ['1mo']},
+            'timestamp': timestamps,
+            'indicators': {'quote': [quote], 'adjclose': [{'adjclose': prices}]},
+        }]}}
+        data = mock.Mock()
+        data.get.return_value = data.cache_get.return_value = SimpleNamespace(
+            text='', json=lambda: response
+        )
+        history_module = yf.scrapers.history
+        for month in (1, 2, 3):
+            with self.subTest(month=month):
+                clock = mock.Mock(wraps=_dt.datetime)
+                clock.now.return_value = _dt.datetime(2025, month, 1)
+                datetimes = SimpleNamespace(datetime=clock, timedelta=_dt.timedelta, date=_dt.date)
+                with mock.patch.object(history_module, '_datetime', datetimes):
+                    history = history_module.PriceHistory(data, 'TEST', 'UTC', session=object())
+                    bars = history.history(start='2024-02-01', end='2024-08-01',
+                                           interval='3mo', repair=True, auto_adjust=False)
+                self.assertEqual(bars.index.strftime('%Y-%m-%d').tolist(), ['2024-02-01', '2024-05-01'])
+                self.assertEqual(bars['Close'].tolist(), [prices[(dates < '2024-05-01').sum() - 1], prices[-1]])
 
 
 class TestDividendsConvertFx(unittest.TestCase):
