@@ -1360,6 +1360,27 @@ class PriceHistory:
     def _dividends_convert_fx(self, dividends, fx, repair=False):
         bad_div_currencies = [c for c in dividends['currency'].unique() if c != fx]
         major_currencies = ['USD', 'JPY', 'EUR', 'CNY', 'GBP', 'CAD']
+
+        def get_rates(ticker, dates):
+            # Match daily FX closes to the dividend's exchange-local calendar date.
+            # Fetch a short lookback to cover weekends and market holidays.
+            lookback = pd.Timedelta(days=7)
+            start = (dates.min() - lookback).date()
+            end = (dates.max() + pd.Timedelta(days=1)).date()
+            prices = PriceHistory(self._data, ticker, self.tz, self.session).history(
+                start=start, end=end, repair=repair
+            )
+            if prices.empty:
+                raise YFDataException(f'{ticker}: no FX prices for historical dividends')
+            rates = prices['Close'].copy()
+            rates.index = rates.index.tz_localize(None).normalize()
+            rates = rates[rates.gt(0) & np.isfinite(rates)]
+            rates = rates[~rates.index.duplicated(keep='last')].sort_index()
+            rates = rates.reindex(dates, method='ffill', tolerance=lookback)
+            if rates.isna().any():
+                raise YFDataException(f'{ticker}: missing FX rate on or before a dividend date')
+            return rates.to_numpy()
+
         for c in bad_div_currencies:
             fx2_tkr = None
             if c == 'USD':
@@ -1383,17 +1404,14 @@ class PriceHistory:
                 # - step 2: USD -> FX
                 fx2_tkr = f'{fx}=X'
 
-            # The FX ticker takes this ticker's timezone. Only the last close of a
-            # 1-month fetch is used, so a day-boundary difference does not change the rate.
-            fx_dat = PriceHistory(self._data, fx_tkr, self.tz, self.session)
-            fx_rate = fx_dat.history(period='1mo', repair=repair)['Close'].iloc[-1]
+            matching = dividends['currency'] == c
+            dates = dividends.index[matching].tz_localize(None).normalize()
+            fx_rate = get_rates(fx_tkr, dates)
             if reverse:
                 fx_rate = 1/fx_rate
-            dividends.loc[dividends['currency']==c, 'Dividends'] *= fx_rate
             if fx2_tkr is not None:
-                fx2_dat = PriceHistory(self._data, fx2_tkr, self.tz, self.session)
-                fx2_rate = fx2_dat.history(period='1mo', repair=repair)['Close'].iloc[-1]
-                dividends.loc[dividends['currency']==c, 'Dividends'] *= fx2_rate
+                fx_rate *= get_rates(fx2_tkr, dates)
+            dividends.loc[matching, 'Dividends'] *= fx_rate
 
         dividends['currency'] = fx
         return dividends

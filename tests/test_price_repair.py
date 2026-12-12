@@ -808,7 +808,8 @@ class TestDividendsConvertFx(unittest.TestCase):
 
         def fake_history(ph, *args, **kwargs):
             requested.append(ph.ticker)
-            return _pd.DataFrame({"Close": [rates[ph.ticker]]})
+            fx_date = _pd.DatetimeIndex(['2025-01-10'], tz=ph.tz)
+            return _pd.DataFrame({"Close": [rates[ph.ticker]]}, index=fx_date)
 
         idx = _pd.DatetimeIndex([_pd.Timestamp("2025-01-10", tz="America/New_York")])
         ph = yf.scrapers.history.PriceHistory(None, "TEST", "America/New_York", session=object())
@@ -831,7 +832,8 @@ class TestDividendsConvertFx(unittest.TestCase):
 
         def fake_history(ph, *args, **kwargs):
             created.append((ph.ticker, ph.tz, ph.session))
-            return _pd.DataFrame({"Close": [0.5]})
+            fx_date = _pd.DatetimeIndex(['2025-01-10'], tz=ph.tz)
+            return _pd.DataFrame({"Close": [0.5]}, index=fx_date)
 
         idx = _pd.DatetimeIndex([_pd.Timestamp("2025-01-10", tz="Europe/London")])
         ph = yf.scrapers.history.PriceHistory(None, "TEST", "Europe/London", session=session)
@@ -840,6 +842,18 @@ class TestDividendsConvertFx(unittest.TestCase):
         with mock.patch.object(yf.scrapers.history.PriceHistory, "history", fake_history):
             ph._dividends_convert_fx(divs, "GBP", repair=True)
         self.assertEqual(created, [(t, "Europe/London", session) for t in ("GBP=X", "ZAR=X", "GBP=X")])
+
+    def test_dividends_convert_using_rates_on_or_before_each_date(self):
+        history = yf.scrapers.history.PriceHistory(None, 'TEST', 'Europe/London', session=object())
+        dividend_dates = _pd.DatetimeIndex(['2024-03-29', '2024-06-03'], tz='Europe/London')
+        dividends = _pd.DataFrame({'Dividends': [1.0, 1.0], 'currency': ['USD', 'USD']}, index=dividend_dates)
+        fx_dates = _pd.DatetimeIndex(['2024-03-28', '2024-06-03', '2024-07-01'], tz='UTC')
+        fx = _pd.DataFrame({'Close': [0.8, 0.6, 0.9]}, index=fx_dates)
+        with mock.patch.object(yf.scrapers.history.PriceHistory, 'history', return_value=fx) as fetch:
+            converted = history._dividends_convert_fx(dividends, 'GBP', repair=True)
+        fetch.assert_called_once_with(start=_dt.date(2024, 3, 22), end=_dt.date(2024, 6, 4), repair=True)
+        self.assertEqual(converted['Dividends'].tolist(), [0.8, 0.6])
+        self.assertEqual(converted['currency'].tolist(), ['GBP', 'GBP'])
 
 
 class TestPriceRepairLevelShift(unittest.TestCase):
