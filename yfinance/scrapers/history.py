@@ -193,7 +193,6 @@ class PriceHistory:
               | Valid intervals: 1m,2m,5m,15m,30m,60m,90m,1h,1d,5d,1wk,1mo,3mo
               | Intraday data cannot extend last 60 days
               | Note: 30m data is fetched from Yahoo as 15m then resampled, to work around a Yahoo API bug
-              | Repaired 3mo bars with explicit dates align to the start month (or the end month for end-only requests).
             start : str
               | Download start date string (YYYY-MM-DD) or _datetime, inclusive.
               | Default: 99 years ago
@@ -233,7 +232,6 @@ class PriceHistory:
             warnings.warn("'raise_errors' deprecated, do: yf.config.debug.hide_exceptions = False", DeprecationWarning, stacklevel=5)
 
         interval_user = interval
-        has_explicit_dates = start is not None or end is not None
         if period == period_default:
             period_user = None
             if start or end:
@@ -251,8 +249,9 @@ class PriceHistory:
             # Have to fetch 1d, adjust, then resample.
             if interval == '5d':
                 raise ValueError("Yahoo's interval '5d' is nonsense, not supported with repair")
-            if start is None and end is None and period is not None:
-                # Convert period to start -> end
+            if start is None and end is None and period is not None and period.lower() != 'max':
+                # Convert period to start -> end. 'max' is not a duration,
+                # it is handled below like for any other interval.
                 tz = self.tz
                 if tz is None:
                     # Every valid ticker has a timezone. A missing timezone is a problem.
@@ -725,10 +724,7 @@ class PriceHistory:
             df = df.drop(mask_nan_or_zero.index[mask_nan_or_zero])
 
         if interval != interval_user:
-            anchor = None
-            if interval_user == '3mo' and has_explicit_dates:
-                anchor = start_dt if start_user is not None else end_dt
-            df = self._resample(df, interval, interval_user, period_user, anchor)
+            df = self._resample(df, interval, interval_user, period_user)
 
         if df.empty:
             msg = f'{self.ticker}: yfinance returning OHLC: EMPTY'
@@ -856,7 +852,7 @@ class PriceHistory:
                 actions = actions.drop(c, axis=1)
         return actions
 
-    def _resample(self, df, df_interval, target_interval, period=None, anchor=None) -> pd.DataFrame:
+    def _resample(self, df, df_interval, target_interval, period=None) -> pd.DataFrame:
         # resample
         if df_interval == target_interval:
             return df
@@ -880,8 +876,9 @@ class PriceHistory:
         elif target_interval == '3mo':
             if period == 'ytd':
                 align_month = 'JAN'
-            elif anchor is not None:
-                align_month = anchor.strftime('%b').upper()
+            elif period == 'max' and not df.empty:
+                # Yahoo anchors 'max' quarters on the first month of data
+                align_month = df.index[0].strftime('%b').upper()
             else:
                 align_month = _datetime.datetime.now().strftime('%b').upper()
             resample_period = f"QS-{align_month}"
@@ -900,12 +897,16 @@ class PriceHistory:
             resample_map['Adj Close'] = resample_map['Close']
         if 'Capital Gains' in df.columns:
             resample_map['Capital Gains'] = 'sum'
-        df.loc[df['Stock Splits']==0.0, 'Stock Splits'] = 1.0
+        # Event columns are absent if history() called with actions=False
+        resample_map = {k: v for k, v in resample_map.items() if k in df.columns}
+        if 'Stock Splits' in df.columns:
+            df.loc[df['Stock Splits']==0.0, 'Stock Splits'] = 1.0
         if origin != 'epoch':
             df2 = df.resample(resample_period, label='left', closed='left', origin=origin).agg(resample_map)
         else:
             df2 = df.resample(resample_period, label='left', closed='left', offset=offset).agg(resample_map)
-        df2.loc[df2['Stock Splits']==1.0, 'Stock Splits'] = 0.0
+        if 'Stock Splits' in df2.columns:
+            df2.loc[df2['Stock Splits']==1.0, 'Stock Splits'] = 0.0
 
         # Handle NaNs from very long holidays.
         prev_close = df2['Close'].shift(1).ffill()
