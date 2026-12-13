@@ -3,6 +3,7 @@ from tests.context import session_gbl
 
 import unittest
 from unittest import mock
+from types import SimpleNamespace
 
 import os
 import datetime as _dt
@@ -797,6 +798,50 @@ class TestPriceRepair(unittest.TestCase):
             print("- df_repair['Close']:")
             print(close_repair)
             raise
+
+
+class TestQuarterlyRepair(unittest.TestCase):
+    # Yahoo anchors 3mo bars on the month of the requested start date
+    # (also when start is derived from end), not on the current month.
+    @staticmethod
+    def _history(first, last, **kwargs):
+        dates = _pd.bdate_range(first, last, tz='UTC')
+        timestamps = [int(day.timestamp()) for day in dates]
+        prices = [100.0 + i / 10 for i in range(len(dates))]
+        quote = {column: prices for column in ('open', 'high', 'low', 'close')}
+        quote['volume'] = [100] * len(dates)
+        response = {'chart': {'error': None, 'result': [{
+            'meta': {'exchangeTimezoneName': 'UTC', 'currency': 'USD',
+                     'instrumentType': 'EQUITY', 'validRanges': ['1mo']},
+            'timestamp': timestamps,
+            'indicators': {'quote': [quote], 'adjclose': [{'adjclose': prices}]},
+        }]}}
+        data = mock.Mock()
+        data.get.return_value = data.cache_get.return_value = SimpleNamespace(
+            text='', json=lambda: response
+        )
+        history_module = yf.scrapers.history
+        results = []
+        for month in (1, 2, 3):
+            clock = mock.Mock(wraps=_dt.datetime)
+            clock.now.return_value = _dt.datetime(2025, month, 1)
+            datetimes = SimpleNamespace(datetime=clock, timedelta=_dt.timedelta, date=_dt.date)
+            with mock.patch.object(history_module, '_datetime', datetimes):
+                history = history_module.PriceHistory(data, 'TEST', 'UTC', session=object())
+                results.append(history.history(interval='3mo', repair=True, auto_adjust=False, **kwargs))
+        return dates, prices, results
+
+    def test_start_sets_quarter_boundary(self):
+        dates, prices, results = self._history('2024-02-01', '2024-07-31', start='2024-02-01', end='2024-08-01')
+        for bars in results:
+            self.assertEqual(bars.index.strftime('%Y-%m-%d').tolist(), ['2024-02-01', '2024-05-01'])
+            self.assertEqual(bars['Close'].tolist(), [prices[(dates < '2024-05-01').sum() - 1], prices[-1]])
+
+    def test_end_only_uses_derived_start_month(self):
+        # end-only request: start = end - 1mo = 2024-07-01, so quarters start in July
+        _, _, results = self._history('2024-07-01', '2024-07-31', end='2024-08-01')
+        for bars in results:
+            self.assertEqual(bars.index.strftime('%Y-%m-%d').tolist(), ['2024-07-01'])
 
 
 class TestDividendsConvertFx(unittest.TestCase):
