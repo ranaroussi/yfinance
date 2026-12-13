@@ -2,6 +2,8 @@ import datetime as dt
 import unittest
 from unittest.mock import patch
 
+import pytest
+
 from tests.context import yfinance as yf
 
 
@@ -32,6 +34,7 @@ class TestMarketValidation(unittest.TestCase):
         self.assertEqual(yf.MarketRegion.EUROPE, "EUROPE")
 
 
+@pytest.mark.network
 class TestMarketFetch(unittest.TestCase):
     def test_us_summary_and_status(self):
         m = yf.Market("US")

@@ -2,12 +2,15 @@ import json
 import unittest
 from unittest import mock
 
+import pytest
+
 import pandas as pd
 
 from tests.context import yfinance as yf, session_gbl
 from yfinance.exceptions import YFDataException
 
 
+@pytest.mark.network
 class TestLookup(unittest.TestCase):
     def setUp(self):
         self.query = "A"  # Generic query to make sure all lookup types are returned

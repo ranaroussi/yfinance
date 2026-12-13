@@ -4,6 +4,7 @@ from functools import lru_cache
 from unittest.mock import MagicMock, patch
 
 from yfinance._http import new_session
+from yfinance.config import YfConfig
 from yfinance.data import SingletonMeta, YfData, _normalize_proxy, lru_cache_freezeargs
 from yfinance.exceptions import YFDataException
 from yfinance.utils import frozendict
@@ -171,6 +172,34 @@ class TestPostHeaders(unittest.TestCase):
         self.data.post("https://example.com/", data="{}", headers={"x-test": "1"})
         self.assertEqual(self.session_post.call_args.kwargs["headers"],
                          {"Content-Type": "application/json", "x-test": "1"})
+
+
+class TestEmptyResponseRetry(unittest.TestCase):
+    """An empty 200 body (Yahoo throttling) is retried within network.retries."""
+
+    def setUp(self):
+        SingletonMeta._instances.pop(YfData, None)
+        self.addCleanup(SingletonMeta._instances.pop, YfData, None)
+        self.data = YfData()
+        self._retries = YfConfig.network.retries
+        YfConfig.network.retries = 2
+        self.addCleanup(setattr, YfConfig.network, "retries", self._retries)
+        for patcher in (patch.object(YfData, "_get_cookie_and_crumb", return_value=(None, "basic")),
+                        patch("yfinance.data._time.sleep")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_empty_body_retried_until_content(self):
+        empty, full = MagicMock(status_code=200, content=b""), MagicMock(status_code=200, content=b"{}")
+        self.data._session.get = MagicMock(side_effect=[empty, full])
+        self.assertIs(self.data.get("https://example.com/"), full)
+        self.assertEqual(self.data._session.get.call_count, 2)
+
+    def test_empty_body_returned_when_retries_exhausted(self):
+        empty = MagicMock(status_code=200, content=b"")
+        self.data._session.get = MagicMock(return_value=empty)
+        self.assertIs(self.data.get("https://example.com/"), empty)
+        self.assertEqual(self.data._session.get.call_count, 3)
 
 
 class TestSetSessionCacheDetection(unittest.TestCase):

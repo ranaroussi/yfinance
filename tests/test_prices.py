@@ -2,6 +2,7 @@ from tests.context import yfinance as yf
 from tests.context import session_gbl
 
 import unittest
+import pytest
 import socket
 
 import datetime as _dt
@@ -20,6 +21,7 @@ class TestPriceHistory(unittest.TestCase):
         if cls.session is not None:
             cls.session.close()
 
+    @pytest.mark.network
     def test_daily_index(self):
         tkrs = ["BHP.AX", "IMP.JO", "BP.L", "PNL.L", "INTC"]
         intervals = ["1d", "1wk", "1mo"]
@@ -32,6 +34,7 @@ class TestPriceHistory(unittest.TestCase):
                 f = df.index.time == _dt.time(0)
                 self.assertTrue(f.all())
 
+    @pytest.mark.network
     def test_regular_interval_freq(self):
         # Regular-interval data should expose a meaningful frequency so that
         # downstream libraries (e.g. sktime) can rely on it (issue #1083).
@@ -67,6 +70,7 @@ class TestPriceHistory(unittest.TestCase):
                         f"{interval} freq wrong for {tkr}: {df.index.freq}",
                     )
 
+    @pytest.mark.network
     def test_download_multi_large_interval(self):
         tkrs = ["BHP.AX", "IMP.JO", "BP.L", "PNL.L", "INTC"]
         intervals = ["1d", "1wk", "1mo"]
@@ -80,12 +84,14 @@ class TestPriceHistory(unittest.TestCase):
                 df_tkrs = df.columns.levels[1]
                 self.assertEqual(sorted(tkrs), sorted(df_tkrs))
 
+    @pytest.mark.network
     def test_download_multi_small_interval(self):
         use_tkrs = ["AAPL", "0Q3.DE", "ATVI"]
         df = yf.download(use_tkrs, period="1d", interval="5m", auto_adjust=True)
         # Compare tz keys not objects: pandas 3 returns zoneinfo, pandas <3 pytz
         self.assertEqual(str(df.index.tz), "America/New_York")
 
+    @pytest.mark.network
     def test_download_with_invalid_ticker(self):
         #Checks if using an invalid symbol gives the same output as not using an invalid symbol in combination with a valid symbol (AAPL)
         #Checks to make sure that invalid symbol handling for the date column is the same as the base case (no invalid symbols)
@@ -99,6 +105,7 @@ class TestPriceHistory(unittest.TestCase):
         dt_compare = data_valid_sym.index[0]
         self.assertEqual(data_invalid_sym['Close']['AAPL'][dt_compare],data_valid_sym['Close']['AAPL'][dt_compare])
 
+    @pytest.mark.network
     def test_duplicatingHourly(self):
         tkrs = ["IMP.JO", "BHG.JO", "SSW.JO", "BP.L", "INTC"]
         for tkr in tkrs:
@@ -118,6 +125,7 @@ class TestPriceHistory(unittest.TestCase):
                 print("Ticker = ", tkr)
                 raise
 
+    @pytest.mark.network
     def test_duplicatingDaily(self):
         tkrs = ["IMP.JO", "BHG.JO", "SSW.JO", "BP.L", "INTC"]
         test_run = False
@@ -144,6 +152,7 @@ class TestPriceHistory(unittest.TestCase):
         if not test_run:
             self.skipTest("Skipping test_duplicatingDaily() because only expected to fail just after market close")
 
+    @pytest.mark.network
     def test_duplicatingWeekly(self):
         tkrs = ['MSFT', 'IWO', 'VFINX', '^GSPC', 'BTC-USD']
         test_run = False
@@ -169,6 +178,7 @@ class TestPriceHistory(unittest.TestCase):
         if not test_run:
             self.skipTest("Skipping test_duplicatingWeekly() because not possible to fail Monday/weekend")
 
+    @pytest.mark.network
     def test_pricesEventsMerge(self):
         # Test case: dividend occurs after last row in price data
         tkr = 'INTC'
@@ -227,6 +237,7 @@ class TestPriceHistory(unittest.TestCase):
                 df_merged = yf.utils.safe_merge_dfs(df.copy(), divs.copy(), interval)
                 self.assertEqual(df_merged.index[df_merged["Dividends"].notna()].tolist(), expected, interval)
 
+    @pytest.mark.network
     def test_intraday_30m_keepna_no_empty_bins(self):
         # 30m bars are resampled from 15m bars. Resampling must not add a row
         # for every 30 minutes without a 15m bar, e.g. all weekend.
@@ -238,6 +249,7 @@ class TestPriceHistory(unittest.TestCase):
             self.assertTrue((df30.index.dayofweek < 5).all(), f"prepost={prepost}")
             self.assertTrue(set(df30.index).issubset(set(df15.index.floor("30min"))), f"prepost={prepost}")
 
+    @pytest.mark.network
     def test_intraDayWithEvents(self):
         tkrs = ["BHP.AX", "IMP.JO", "BP.L", "PNL.L", "INTC"]
         test_run = False
@@ -263,6 +275,7 @@ class TestPriceHistory(unittest.TestCase):
         if not test_run:
             self.skipTest("Skipping test_intraDayWithEvents() because no tickers had a dividend in last 60 days")
 
+    @pytest.mark.network
     def test_intraDayWithEvents_tase(self):
         # TASE dividend release pre-market, doesn't merge nicely with intra-day data so check still present
 
@@ -290,6 +303,7 @@ class TestPriceHistory(unittest.TestCase):
         if not test_run:
             self.skipTest("Skipping test_intraDayWithEvents_tase() because no tickers had a dividend in last 60 days")
 
+    @pytest.mark.network
     def test_dailyWithEvents(self):
         start_d = _dt.date(2022, 1, 1)
         end_d = _dt.date(2023, 1, 1)
@@ -314,6 +328,7 @@ class TestPriceHistory(unittest.TestCase):
                 print(dates)
                 raise
 
+    @pytest.mark.network
     def test_dailyWithEvents_bugs(self):
         # Reproduce issue #521
         tkr1 = "QQQ"
@@ -357,6 +372,7 @@ class TestPriceHistory(unittest.TestCase):
         self.assertTrue(df_merged[df_prices.columns].iloc[1:].equals(df_prices))
         self.assertEqual(df_merged.index[0], div_dt)
 
+    @pytest.mark.network
     def test_weeklyWithEvents(self):
         # Reproduce issue #521
         tkr1 = "QQQ"
@@ -391,6 +407,7 @@ class TestPriceHistory(unittest.TestCase):
                 print("{}-without-events missing these dates: {}".format(tkr, missing_from_df2))
                 raise
 
+    @pytest.mark.network
     def test_monthlyWithEvents(self):
         tkr1 = "QQQ"
         tkr2 = "GDX"
@@ -424,6 +441,7 @@ class TestPriceHistory(unittest.TestCase):
                 print("{}-without-events missing these dates: {}".format(tkr, missing_from_df2))
                 raise
 
+    @pytest.mark.network
     def test_monthlyWithEvents2(self):
         # Simply check no exception from internal merge
         dfm = yf.Ticker("ABBV").history(period="max", interval="1mo")
@@ -434,6 +452,7 @@ class TestPriceHistory(unittest.TestCase):
         self.assertEqual(dfm_divs.shape[0], dfd_divs.shape[0])
 
     @unittest.expectedFailure
+    @pytest.mark.network
     def test_tz_dst_ambiguous(self):
         # Reproduce issue #1100 — DST ambiguity on ESLT.TA is not yet resolved
         try:
@@ -441,6 +460,7 @@ class TestPriceHistory(unittest.TestCase):
         except _tz.exceptions.AmbiguousTimeError:
             raise Exception("Ambiguous DST issue not resolved")
 
+    @pytest.mark.network
     def test_dst_fix(self):
         # Daily intervals should start at time 00:00. But for some combinations of date and timezone,
         # Yahoo has time off by few hours (e.g. Brazil 23:00 around Jan-2022). Suspect DST problem.
@@ -466,6 +486,7 @@ class TestPriceHistory(unittest.TestCase):
             print("Weekly data not aligned to Monday")
             raise
 
+    @pytest.mark.network
     def test_prune_post_intraday_us(self):
         # Half-day at USA Thanksgiving. Yahoo normally
         # returns an interval starting when regular trading closes,
@@ -494,6 +515,7 @@ class TestPriceHistory(unittest.TestCase):
         dfd = dat.history(start=start_d, end=end_d, interval='1d', prepost=False, keepna=True)
         self.assertTrue(_np.equal(dfd.index.date, _pd.to_datetime(last_dts.index).date).all())
 
+    @pytest.mark.network
     def test_prune_post_intraday_asx(self):
         # Setup
         tkr = "BHP.AX"
@@ -510,6 +532,7 @@ class TestPriceHistory(unittest.TestCase):
         dfd = dat.history(start=start_d, end=end_d, interval='1d', prepost=False, keepna=True)
         self.assertTrue(_np.equal(dfd.index.date, _pd.to_datetime(last_dts.index).date).all())
 
+    @pytest.mark.network
     def test_weekly_2rows_fix(self):
         tkr = "AMZN"
         start = _dt.date.today() - _dt.timedelta(days=14)
@@ -519,6 +542,7 @@ class TestPriceHistory(unittest.TestCase):
         df = dat.history(start=start, interval="1wk")
         self.assertTrue((df.index.weekday == 0).all())
 
+    @pytest.mark.network
     def test_aggregate_capital_gains(self):
         # Setup
         tkr = "FXAIX"
@@ -529,6 +553,7 @@ class TestPriceHistory(unittest.TestCase):
 
         dat.history(start=start, end=end, interval=interval)
 
+    @pytest.mark.network
     def test_rounding_keeps_events(self):
         # rounding=True rounds prices, not split ratios or dividends
         dat = yf.Ticker("GE", session=self.session)
@@ -555,6 +580,7 @@ class TestPriceHistory(unittest.TestCase):
         self.assertFalse(_is_transient_error(YFPricesMissingError('INVALID', '')))
         self.assertFalse(_is_transient_error(KeyError("key")))
 
+    @pytest.mark.network
     def test_invalid_ticker_raises_prices_missing_not_type_error(self):
         # Regression for #2670: when Yahoo returns {"chart": null},
         # history() must raise YFPricesMissingError not TypeError.
@@ -563,6 +589,7 @@ class TestPriceHistory(unittest.TestCase):
         with self.assertRaises(YFPricesMissingError):
             dat.history(period="1mo", raise_errors=True)
 
+    @pytest.mark.network
     def test_30m_interval_error_mentions_requested_interval(self):
         # Regression for #1029: yfinance fetches 15m data from Yahoo to build
         # 30m bars, but the internal 15m interval leaked into error messages.
@@ -586,6 +613,7 @@ class TestPriceHistory(unittest.TestCase):
         e = YFPricesMissingError("AAA", "(1d 2020-01-01 -> 2020-01-02)", yahoo_reason="No data found, symbol may be delisted")
         self.assertEqual(str(e), "$AAA: No data found, symbol may be delisted")
 
+    @pytest.mark.network
     def test_range_error_surfaces_yahoo_reason(self):
         # A request Yahoo rejects with an explicit reason is not delisting
         # evidence, so the message must not speculate 'possibly delisted' or
