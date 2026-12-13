@@ -1033,6 +1033,108 @@ class TestTickerMiscFinancials(unittest.TestCase):
     def test_cash_flow_chunked_fallback_on_timeout(self):
         self._run_chunked_fallback_scenario("cash-flow", "get_cashflow")
 
+    def _run_eps_v2_scenario(self, legacy_eps, chunked=False, legacy_revenue=True):
+        """Issues #3083 / #3095: fake Yahoo where the TotalRevenue and DilutedEPS
+        dataIdV2 codes have data, and every other type is empty (only 'meta'),
+        as Yahoo answers now. The legacy DilutedEPS / TotalRevenue rows have
+        data only if `legacy_eps` / `legacy_revenue`.
+        Returns the income statement, the requested URLs and the EPS code."""
+        from unittest.mock import patch, MagicMock
+        import json as _json
+        from yfinance import const
+        v2_map = const.fundamentals_v2_fallback_keys["financials"]
+        eps_code = v2_map["DilutedEPS"] + "_12M"
+        rev_code = v2_map["TotalRevenue"] + "_12M"
+        ts1, ts2 = 1711843200, 1743379200  # 2024-03-31, 2025-03-31
+        ts0 = 1680220800  # 2023-03-31, only the EPS code has it
+        requested = []
+
+        def fake_cache_get(url=None, **kwargs):
+            requested.append(url)
+            type_keys = url.split("&type=")[1].split("&")[0].split(",")
+            result = []
+            for kf in type_keys:
+                entry = {"meta": {"symbol": ["INFY.NS"], "type": [kf]}}
+                if kf == "annualTotalRevenue" and legacy_revenue:
+                    entry["timestamp"] = [ts1, ts2]
+                    entry[kf] = [{"asOfDate": "2024-03-31", "reportedValue": {"raw": 18.5e9}},
+                                 {"asOfDate": "2025-03-31", "reportedValue": {"raw": 19.3e9}}]
+                elif kf == rev_code:
+                    entry["timestamp"] = [ts1, ts2]
+                    entry[kf] = [{"dataIdV2": kf[:5], "asOfDate": "2024-03-31", "restatedValue": {"raw": 18.5e9}},
+                                 {"dataIdV2": kf[:5], "asOfDate": "2025-03-31", "restatedValue": {"raw": 19.3e9}}]
+                elif kf == "annualDilutedEPS" and legacy_eps:
+                    entry["timestamp"] = [ts1, ts2]
+                    entry[kf] = [{"asOfDate": "2024-03-31", "reportedValue": {"raw": 6.08}},
+                                 {"asOfDate": "2025-03-31", "reportedValue": {"raw": 7.46}}]
+                elif kf == eps_code:
+                    entry["timestamp"] = [ts0, ts1, ts2]
+                    entry[kf] = [{"dataIdV2": kf[:5], "asOfDate": "2023-03-31", "restatedValue": {"raw": 0.70}},
+                                 {"dataIdV2": kf[:5], "asOfDate": "2024-03-31", "restatedValue": {"raw": 0.76}},
+                                 {"dataIdV2": kf[:5], "asOfDate": "2025-03-31", "restatedValue": {"raw": 0.80}}]
+                result.append(entry)
+            resp = MagicMock()
+            resp.text = _json.dumps({"timeseries": {"result": result}})
+            return resp
+
+        ticker = yf.Ticker("INFY.NS", session=self.session)
+        data_obj = ticker._fundamentals.financials._data
+        data_obj.fundamentals_use_chunked = chunked
+        try:
+            with patch.object(data_obj, "cache_get", side_effect=fake_cache_get):
+                data = ticker.get_income_stmt(pretty=False)
+        finally:
+            data_obj.fundamentals_use_chunked = False
+        return data, requested, eps_code
+
+    def test_income_stmt_eps_v2_fallback(self):
+        """Empty legacy EPS row is filled from its dataIdV2 code, in one request."""
+        from yfinance import const
+        data, requested, eps_code = self._run_eps_v2_scenario(legacy_eps=False)
+
+        self.assertEqual(len(requested), 1, "dataIdV2 codes must be fetched in the same request")
+        self.assertIn(eps_code, requested[0])
+        self.assertIn("TotalRevenue", data.index)
+        self.assertIn("DilutedEPS", data.index, "EPS not filled from dataIdV2 code")
+        self.assertEqual(data.loc["DilutedEPS", pd.Timestamp("2025-03-31")], 0.80)
+        self.assertEqual(data.loc["DilutedEPS", pd.Timestamp("2024-03-31")], 0.76)
+        # Codes with no data are not added as empty rows, and codes never appear as rows
+        self.assertNotIn("BasicEPS", data.index)
+        self.assertFalse(any(i.startswith("EQ") for i in data.index))
+        # Rows stay in Yahoo's display order
+        keys = const.fundamentals_keys["financials"]
+        self.assertEqual(list(data.index), [k for k in keys if k in data.index])
+
+    def test_income_stmt_total_revenue_v2_fallback(self):
+        """Issue #3095: Yahoo now returns legacy TotalRevenue empty for every
+        ticker; the row is filled from its dataIdV2 code."""
+        data, requested, _ = self._run_eps_v2_scenario(legacy_eps=False, legacy_revenue=False)
+
+        self.assertEqual(len(requested), 1)
+        self.assertIn("TotalRevenue", data.index, "TotalRevenue not filled from dataIdV2 code")
+        self.assertEqual(data.loc["TotalRevenue", pd.Timestamp("2025-03-31")], 19.3e9)
+        self.assertEqual(data.loc["TotalRevenue", pd.Timestamp("2024-03-31")], 18.5e9)
+        self.assertEqual(data.loc["DilutedEPS", pd.Timestamp("2025-03-31")], 0.80)
+
+    def test_income_stmt_eps_v2_ignored_when_legacy_present(self):
+        """Tickers that have the legacy row (e.g. AAPL) are unchanged: the code's
+        values and extra dates are ignored."""
+        data, requested, _ = self._run_eps_v2_scenario(legacy_eps=True)
+
+        self.assertEqual(len(requested), 1)
+        self.assertEqual(data.loc["DilutedEPS", pd.Timestamp("2025-03-31")], 7.46)
+        self.assertEqual(data.loc["DilutedEPS", pd.Timestamp("2024-03-31")], 6.08)
+        self.assertNotIn(pd.Timestamp("2023-03-31"), data.columns,
+                         "a date only the dataIdV2 code has must not add a column")
+
+    def test_income_stmt_eps_v2_fallback_chunked(self):
+        """The codes are also requested, and used, on the chunked-request path."""
+        data, requested, eps_code = self._run_eps_v2_scenario(legacy_eps=False, chunked=True)
+
+        self.assertGreater(len(requested), 1, "expected chunked requests")
+        self.assertEqual(sum(eps_code in u for u in requested), 1)
+        self.assertEqual(data.loc["DilutedEPS", pd.Timestamp("2025-03-31")], 0.80)
+
     def test_chunked_fallback_is_sticky(self):
         """After one timeout, subsequent fundamentals fetches must skip the
         fast path so a loop over tickers doesn't eat one timeout per ticker."""

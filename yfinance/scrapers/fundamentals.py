@@ -124,9 +124,10 @@ class Financials:
             name = "financials"
 
         keys = const.fundamentals_keys[name]
+        v2_keys = const.fundamentals_v2_fallback_keys.get(name, {})
 
         try:
-            return self._get_financials_time_series(timescale, keys)
+            return self._get_financials_time_series(timescale, keys, v2_keys)
         except Exception:
             if not YfConfig.debug.hide_exceptions:
                 raise
@@ -137,7 +138,7 @@ class Financials:
     # paths (notably WSL2, which silently drops the long single-shot URL).
     _CHUNK_KEYS = 60
 
-    def _get_financials_time_series(self, timescale, keys: list) -> pd.DataFrame:
+    def _get_financials_time_series(self, timescale, keys: list, v2_keys: dict | None = None) -> pd.DataFrame:
         timescale_translation = {"yearly": "annual", "quarterly": "quarterly", "trailing": "trailing"}
         timescale = timescale_translation[timescale]
 
@@ -146,8 +147,14 @@ class Financials:
         end = pd.Timestamp.now('UTC').ceil("D")
         period_qs = f"&period1={int(start_dt.timestamp())}&period2={int(end.timestamp())}"
 
+        # Also request the dataIdV2 codes of rows Yahoo sometimes leaves empty
+        # under their legacy name, so they can be filled in the same fetch.
+        suffix = const.fundamentals_v2_period_suffix.get(timescale)
+        code_to_key = {f"{code}_{suffix}": k for k, code in (v2_keys or {}).items()} if suffix else {}
+        types = [timescale + k for k in keys] + list(code_to_key)
+
         ts_url_base = f"https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{self._symbol}?symbol={self._symbol}"
-        full_url = ts_url_base + "&type=" + ",".join([timescale + k for k in keys]) + period_qs
+        full_url = ts_url_base + "&type=" + ",".join(types) + period_qs
 
         # Fast path: single long URL. Falls back to chunked requests if it
         # fails (silent drop on WSL2 NAT / restrictive proxies). Sticky so a
@@ -155,7 +162,7 @@ class Financials:
         # fallback also fails, URL length isn't the problem — revert the flag
         # and re-raise so the next call retries the fast path.
         if self._data.fundamentals_use_chunked:
-            data_raw = self._fetch_fundamentals_chunked(ts_url_base, timescale, keys, period_qs)
+            data_raw = self._fetch_fundamentals_chunked(ts_url_base, types, period_qs)
         else:
             try:
                 data_raw = self._fetch_fundamentals_payload(full_url)
@@ -166,13 +173,22 @@ class Financials:
                 )
                 self._data.fundamentals_use_chunked = True
                 try:
-                    data_raw = self._fetch_fundamentals_chunked(ts_url_base, timescale, keys, period_qs)
+                    data_raw = self._fetch_fundamentals_chunked(ts_url_base, types, period_qs)
                 except Exception:
                     self._data.fundamentals_use_chunked = False
                     raise
 
+        # Keep the dataIdV2 results apart: they are only used to fill missing rows
+        v2_raw = []
+        legacy_raw = []
         for d in data_raw:
-            d.pop("meta", None)
+            meta = d.pop("meta", None) or {}
+            meta_type = (meta.get("type") or [None])[0]
+            if meta_type in code_to_key or any(c in d for c in code_to_key):
+                v2_raw.append(d)
+            else:
+                legacy_raw.append(d)
+        data_raw = legacy_raw
 
         # Now reshape data into a table:
         # Step 1: get columns and index:
@@ -194,6 +210,13 @@ class Financials:
 
         df.index = df.index.str.replace("^" + timescale, "", regex=True)
 
+        # Fill rows Yahoo left empty under their legacy name from dataIdV2 codes
+        missing = {c: k for c, k in code_to_key.items() if k not in df.index}
+        if missing:
+            df_v2 = self._parse_v2_rows(v2_raw, missing)
+            if not df_v2.empty:
+                df = pd.concat([df, df_v2], sort=False)  # columns sorted below
+
         # Ensure float type, not object
         for d in df.columns:
             df[d] = df[d].astype('float')
@@ -208,11 +231,32 @@ class Financials:
 
         return df
 
-    def _fetch_fundamentals_chunked(self, ts_url_base: str, timescale: str, keys: list, period_qs: str) -> list:
+    @staticmethod
+    def _parse_v2_rows(v2_raw: list, code_to_key: dict) -> pd.DataFrame:
+        """Build rows from dataIdV2 results. `code_to_key` maps code -> legacy key.
+        Returns a DataFrame indexed by the legacy key, empty if nothing found."""
+        rows = {}
+        for x in v2_raw:
+            for type_name, key in code_to_key.items():
+                points = {}
+                for p in x.get(type_name) or []:
+                    if not p:
+                        continue
+                    # Legacy rows use 'reportedValue'; the codes return 'restatedValue'
+                    value = p.get("reportedValue") or p.get("restatedValue")
+                    if value and "raw" in value and p.get("asOfDate"):
+                        points[pd.Timestamp(p["asOfDate"])] = value["raw"]
+                if points:
+                    rows[key] = points
+        if not rows:
+            return pd.DataFrame()
+        return pd.DataFrame.from_dict(rows, orient="index")
+
+    def _fetch_fundamentals_chunked(self, ts_url_base: str, types: list, period_qs: str) -> list:
         data_raw: list = []
-        for i in range(0, len(keys), self._CHUNK_KEYS):
-            chunk = keys[i:i + self._CHUNK_KEYS]
-            chunk_url = ts_url_base + "&type=" + ",".join([timescale + k for k in chunk]) + period_qs
+        for i in range(0, len(types), self._CHUNK_KEYS):
+            chunk = types[i:i + self._CHUNK_KEYS]
+            chunk_url = ts_url_base + "&type=" + ",".join(chunk) + period_qs
             data_raw.extend(self._fetch_fundamentals_payload(chunk_url))
         return data_raw
 
