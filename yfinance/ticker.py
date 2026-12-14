@@ -205,6 +205,10 @@ class Ticker(TickerBase):
         return self.get_upgrades_downgrades()
 
     @property
+    def top_analysts(self):
+        return self.get_top_analysts()
+
+    @property
     def earnings(self) -> _pd.DataFrame:
         return self.get_earnings()
 
