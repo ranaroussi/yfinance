@@ -1306,6 +1306,40 @@ class PriceHistory:
 
         return df, currency2, prices_scaled
 
+    @staticmethod
+    def _fx_rate_for_dates(fx_dat, dates, repair):
+        """Map each date to the FX close on or before it, not a recent quote.
+
+        A historical dividend must use the exchange rate of its own date: a later
+        rate would silently change the converted amount of an already paid dividend.
+        """
+        if len(dates) == 0:
+            return pd.Series(dtype=float)
+
+        start = (dates.min() - pd.Timedelta(days=7)).strftime('%Y-%m-%d')
+        end = (dates.max() + pd.Timedelta(days=1)).strftime('%Y-%m-%d')
+        hist = fx_dat.history(start=start, end=end, repair=repair)
+        if hist is None or len(hist) == 0 or 'Close' not in hist:
+            hist = fx_dat.history(period='1mo', repair=repair)
+        closes = hist['Close']
+        if len(closes) == 0:
+            return pd.Series(float('nan'), index=dates)
+
+        latest = float(closes.iloc[-1])
+        if isinstance(closes.index, pd.DatetimeIndex):
+            try:
+                closes = closes[~closes.index.duplicated(keep='last')].sort_index()
+                rates = closes.reindex(dates, method='ffill')
+                if rates.isna().any():
+                    # Dividend older than the fetched window: use the earliest quote we
+                    # have instead of a future one.
+                    rates = rates.fillna(float(closes.iloc[0]))
+                return rates
+            except (TypeError, ValueError):
+                pass
+        # Backends/mocks returning a plain index: keep the previous behaviour.
+        return pd.Series(latest, index=dates)
+
     def _dividends_convert_fx(self, dividends, fx, repair=False):
         bad_div_currencies = [c for c in dividends['currency'].unique() if c != fx]
         major_currencies = ['USD', 'JPY', 'EUR', 'CNY', 'GBP', 'CAD']
@@ -1332,17 +1366,18 @@ class PriceHistory:
                 # - step 2: USD -> FX
                 fx2_tkr = f'{fx}=X'
 
-            # The FX ticker takes this ticker's timezone. Only the last close of a
-            # 1-month fetch is used, so a day-boundary difference does not change the rate.
+            # The FX ticker takes this ticker's timezone.
             fx_dat = PriceHistory(self._data, fx_tkr, self.tz, self.session)
-            fx_rate = fx_dat.history(period='1mo', repair=repair)['Close'].iloc[-1]
+            dates = dividends.index[dividends['currency'] == c]
+            fx_rate = self._fx_rate_for_dates(fx_dat, dates, repair)
             if reverse:
-                fx_rate = 1/fx_rate
-            dividends.loc[dividends['currency']==c, 'Dividends'] *= fx_rate
+                fx_rate = 1 / fx_rate
+            mask = dividends['currency'] == c
+            dividends.loc[mask, 'Dividends'] = dividends.loc[mask, 'Dividends'].to_numpy() * fx_rate.to_numpy()
             if fx2_tkr is not None:
                 fx2_dat = PriceHistory(self._data, fx2_tkr, self.tz, self.session)
-                fx2_rate = fx2_dat.history(period='1mo', repair=repair)['Close'].iloc[-1]
-                dividends.loc[dividends['currency']==c, 'Dividends'] *= fx2_rate
+                fx2_rate = self._fx_rate_for_dates(fx2_dat, dates, repair)
+                dividends.loc[mask, 'Dividends'] = dividends.loc[mask, 'Dividends'].to_numpy() * fx2_rate.to_numpy()
 
         dividends['currency'] = fx
         return dividends
