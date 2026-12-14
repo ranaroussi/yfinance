@@ -841,6 +841,31 @@ class TestDividendsConvertFx(unittest.TestCase):
             ph._dividends_convert_fx(divs, "GBP", repair=True)
         self.assertEqual(created, [(t, "Europe/London", session) for t in ("GBP=X", "ZAR=X", "GBP=X")])
 
+    def test_dividends_convert_fx_uses_quote_on_dividend_date(self):
+        # A 2024 dividend must use the 2024 quote, not the latest one, otherwise a
+        # later rate silently rewrites the amount of an already paid dividend.
+        fx_index = _pd.DatetimeIndex([_pd.Timestamp("2024-01-08", tz="UTC"),
+                                      _pd.Timestamp("2024-04-08", tz="UTC")])
+        closes = [0.50, 0.80]
+        calls = []
+
+        def fake_history(ph, *args, **kwargs):
+            calls.append(kwargs)
+            return _pd.DataFrame({"Close": closes}, index=fx_index)
+
+        idx = _pd.DatetimeIndex([_pd.Timestamp("2024-01-09", tz="UTC"),
+                                 _pd.Timestamp("2024-04-09", tz="UTC")])
+        divs = _pd.DataFrame({"Dividends": [1.0, 1.0], "currency": ["USD", "USD"]}, index=idx)
+        ph = yf.scrapers.history.PriceHistory(None, "TEST", "UTC", session=object())
+        with mock.patch.object(yf.scrapers.history.PriceHistory, "history", fake_history):
+            out = ph._dividends_convert_fx(divs, "GBP", repair=True)
+
+        self.assertEqual(len(calls), 1)
+        self.assertLessEqual(str(calls[0]['start']), "2024-01-09")
+        self.assertGreaterEqual(str(calls[0]['end']), "2024-04-09")
+        self.assertAlmostEqual(out["Dividends"].iloc[0], 0.50)
+        self.assertAlmostEqual(out["Dividends"].iloc[1], 0.80)
+
 
 class TestPriceRepairLevelShift(unittest.TestCase):
     # Offline: the 1h data used for calibration is read from CSV, not fetched.
