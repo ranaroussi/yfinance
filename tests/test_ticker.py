@@ -39,6 +39,7 @@ ticker_attributes = (
     ("recommendations", Union[pd.DataFrame, dict]),
     ("recommendations_summary", Union[pd.DataFrame, dict]),
     ("upgrades_downgrades", Union[pd.DataFrame, dict]),
+    ("top_analysts", Union[pd.DataFrame, dict]),
     ("ttm_cashflow", pd.DataFrame),
     ("quarterly_cashflow", pd.DataFrame),
     ("cashflow", pd.DataFrame),
@@ -462,6 +463,27 @@ class TestTickerEarnings(unittest.TestCase):
         data_cached = ticker.get_earnings_dates(limit=limit)
         self.assertIs(data, data_cached, "data not cached")
 
+    def test_earnings(self):
+        module = {"financialCurrency": "USD", "financialsChart": {
+            "yearly": [{"date": 2024, "revenue": 100, "earnings": 25, "profitMargin": 0.25},
+                       {"date": 2025, "revenue": 120, "earnings": 30, "profitMargin": 0.25}],
+            "quarterly": [{"date": "4Q2025", "fiscalQuarter": "1Q2026", "revenue": 40, "earnings": 11, "profitMargin": 0.275}],
+        }}
+        ticker = yf.Ticker("GOOGL", session=self.session)
+        response = {"quoteSummary": {"result": [{"earnings": module}]}}
+        with patch.object(ticker._fundamentals._data, "get_raw_json", return_value=response) as get:
+            yearly = ticker.earnings
+            quarterly = ticker.quarterly_earnings
+            as_dict = ticker.get_earnings(as_dict=True)
+        get.assert_called_once()
+
+        self.assertEqual(yearly.index.name, "Year")
+        self.assertEqual(list(yearly.columns), ["Revenue", "Earnings", "Profit Margin"])
+        self.assertEqual(yearly.loc[2025, "Revenue"], 120)
+        self.assertEqual(quarterly.index.name, "Quarter")
+        self.assertEqual(quarterly.loc["4Q2025", "Earnings"], 11)
+        self.assertEqual(as_dict["financialCurrency"], "USD")
+
     # Below will fail because not ported to Yahoo API
 
     # def test_earnings_forecasts(self):
@@ -501,6 +523,15 @@ class TestTickerEarningsDatesParsing(unittest.TestCase):
             df = yf.Ticker("IBM").get_earnings_dates()
         self.assertFalse(df.index.isna().any())
         self.assertEqual([str(d.date()) for d in df.index], ["2025-10-20", "2025-04-24", "2025-01-29"])
+
+    def test_earnings_dates_requests_limit_rows(self):
+        # The page is asked for exactly `limit` rows, not the next of 25/50/100.
+        html = self._earnings_page(["October 20, 2025 at 4 PM EDT", "July 23, 2025 at 4 PM EDT",
+                                    "April 24, 2025 at 4 PM EDT", "January 29, 2025 at 4 PM EST"])
+        with patch("yfinance.data.YfData.cache_get", return_value=MagicMock(text=html)) as cache_get:
+            df = yf.Ticker("IBM").get_earnings_dates(limit=4)
+        self.assertTrue(cache_get.call_args[0][0].endswith("&size=4"))
+        self.assertEqual(len(df), 4)
 
 class TestTickerNews(unittest.TestCase):
     @staticmethod
@@ -812,6 +843,15 @@ class TestTickerHolders(unittest.TestCase):
         data_cached = self.ticker.insider_roster_holders
         self.assertIs(data, data_cached, "data not cached")
 
+    def test_insider_roster_holders_indirect_date(self):
+        holders = self.ticker._holders
+        holders._parse_insider_holders({"holders": [{
+            "maxAge": 1, "name": "DOE JANE", "relation": "Director", "url": "",
+            "transactionDescription": "Purchase", "latestTransDate": 1745452800,
+            "positionIndirect": 4111, "positionIndirectDate": 1745452800}]})
+        data = holders._insider_roster
+        self.assertEqual(data["Position Indirect Date"].iloc[0], pd.Timestamp("2025-04-24"))
+
 
 class TestTickerMiscFinancials(unittest.TestCase):
     session = None
@@ -993,6 +1033,123 @@ class TestTickerMiscFinancials(unittest.TestCase):
 
     def test_cash_flow_chunked_fallback_on_timeout(self):
         self._run_chunked_fallback_scenario("cash-flow", "get_cashflow")
+
+    def _run_eps_v2_scenario(self, legacy_eps, chunked=False, legacy_revenue=True):
+        """Issues #3083 / #3095: fake Yahoo where the TotalRevenue, DilutedEPS and
+        DividendPerShare dataIdV2 codes have data, and every other type is empty
+        (only 'meta'), as Yahoo answers now. The legacy DilutedEPS / TotalRevenue
+        rows have data only if `legacy_eps` / `legacy_revenue`.
+        Returns the income statement, the requested URLs and the EPS code."""
+        from unittest.mock import patch, MagicMock
+        import json as _json
+        from yfinance import const
+        v2_map = const.fundamentals_v2_fallback_keys["financials"]
+        eps_code = v2_map["DilutedEPS"] + "_12M"
+        rev_code = v2_map["TotalRevenue"] + "_12M"
+        dps_code = v2_map["DividendPerShare"] + "_12M"
+        ts1, ts2 = 1711843200, 1743379200  # 2024-03-31, 2025-03-31
+        ts0 = 1680220800  # 2023-03-31, only the EPS code has it
+        requested = []
+
+        def fake_cache_get(url=None, **kwargs):
+            requested.append(url)
+            type_keys = url.split("&type=")[1].split("&")[0].split(",")
+            result = []
+            for kf in type_keys:
+                entry = {"meta": {"symbol": ["INFY.NS"], "type": [kf]}}
+                if kf == "annualTotalRevenue" and legacy_revenue:
+                    entry["timestamp"] = [ts1, ts2]
+                    entry[kf] = [{"asOfDate": "2024-03-31", "reportedValue": {"raw": 18.5e9}},
+                                 {"asOfDate": "2025-03-31", "reportedValue": {"raw": 19.3e9}}]
+                elif kf == rev_code:
+                    entry["timestamp"] = [ts1, ts2]
+                    entry[kf] = [{"dataIdV2": kf[:5], "asOfDate": "2024-03-31", "restatedValue": {"raw": 18.5e9}},
+                                 {"dataIdV2": kf[:5], "asOfDate": "2025-03-31", "restatedValue": {"raw": 19.3e9}}]
+                elif kf == "annualDilutedEPS" and legacy_eps:
+                    entry["timestamp"] = [ts1, ts2]
+                    entry[kf] = [{"asOfDate": "2024-03-31", "reportedValue": {"raw": 6.08}},
+                                 {"asOfDate": "2025-03-31", "reportedValue": {"raw": 7.46}}]
+                elif kf == eps_code:
+                    entry["timestamp"] = [ts0, ts1, ts2]
+                    entry[kf] = [{"dataIdV2": kf[:5], "asOfDate": "2023-03-31", "restatedValue": {"raw": 0.70}},
+                                 {"dataIdV2": kf[:5], "asOfDate": "2024-03-31", "restatedValue": {"raw": 0.76}},
+                                 {"dataIdV2": kf[:5], "asOfDate": "2025-03-31", "restatedValue": {"raw": 0.80}}]
+                elif kf == dps_code:
+                    entry["timestamp"] = [ts1, ts2]
+                    entry[kf] = [{"dataIdV2": kf[:5], "asOfDate": "2024-03-31", "restatedValue": {"raw": 0.43}},
+                                 {"dataIdV2": kf[:5], "asOfDate": "2025-03-31", "restatedValue": {"raw": 0.49}}]
+                result.append(entry)
+            resp = MagicMock()
+            resp.text = _json.dumps({"timeseries": {"result": result}})
+            return resp
+
+        ticker = yf.Ticker("INFY.NS", session=self.session)
+        data_obj = ticker._fundamentals.financials._data
+        data_obj.fundamentals_use_chunked = chunked
+        try:
+            with patch.object(data_obj, "cache_get", side_effect=fake_cache_get):
+                data = ticker.get_income_stmt(pretty=False)
+        finally:
+            data_obj.fundamentals_use_chunked = False
+        return data, requested, eps_code
+
+    def test_income_stmt_eps_v2_fallback(self):
+        """Empty legacy EPS row is filled from its dataIdV2 code, in one request."""
+        from yfinance import const
+        data, requested, eps_code = self._run_eps_v2_scenario(legacy_eps=False)
+
+        self.assertEqual(len(requested), 1, "dataIdV2 codes must be fetched in the same request")
+        self.assertIn(eps_code, requested[0])
+        self.assertIn("TotalRevenue", data.index)
+        self.assertIn("DilutedEPS", data.index, "EPS not filled from dataIdV2 code")
+        self.assertEqual(data.loc["DilutedEPS", pd.Timestamp("2025-03-31")], 0.80)
+        self.assertEqual(data.loc["DilutedEPS", pd.Timestamp("2024-03-31")], 0.76)
+        # Codes with no data are not added as empty rows, and codes never appear as rows
+        self.assertNotIn("BasicEPS", data.index)
+        self.assertFalse(any(i.startswith("EQ") for i in data.index))
+        # Rows stay in Yahoo's display order
+        keys = const.fundamentals_keys["financials"]
+        self.assertEqual(list(data.index), [k for k in keys if k in data.index])
+
+    def test_income_stmt_total_revenue_v2_fallback(self):
+        """Issue #3095: Yahoo now returns legacy TotalRevenue empty for every
+        ticker; the row is filled from its dataIdV2 code."""
+        data, requested, _ = self._run_eps_v2_scenario(legacy_eps=False, legacy_revenue=False)
+
+        self.assertEqual(len(requested), 1)
+        self.assertIn("TotalRevenue", data.index, "TotalRevenue not filled from dataIdV2 code")
+        self.assertEqual(data.loc["TotalRevenue", pd.Timestamp("2025-03-31")], 19.3e9)
+        self.assertEqual(data.loc["TotalRevenue", pd.Timestamp("2024-03-31")], 18.5e9)
+        self.assertEqual(data.loc["DilutedEPS", pd.Timestamp("2025-03-31")], 0.80)
+
+    def test_income_stmt_dividend_per_share_v2_fallback(self):
+        """Yahoo also returns legacy DividendPerShare empty for every ticker;
+        the row is filled from its dataIdV2 code."""
+        data, requested, _ = self._run_eps_v2_scenario(legacy_eps=False)
+
+        self.assertEqual(len(requested), 1)
+        self.assertIn("DividendPerShare", data.index, "DividendPerShare not filled from dataIdV2 code")
+        self.assertEqual(data.loc["DividendPerShare", pd.Timestamp("2025-03-31")], 0.49)
+        self.assertEqual(data.loc["DividendPerShare", pd.Timestamp("2024-03-31")], 0.43)
+
+    def test_income_stmt_eps_v2_ignored_when_legacy_present(self):
+        """Tickers that have the legacy row (e.g. AAPL) are unchanged: the code's
+        values and extra dates are ignored."""
+        data, requested, _ = self._run_eps_v2_scenario(legacy_eps=True)
+
+        self.assertEqual(len(requested), 1)
+        self.assertEqual(data.loc["DilutedEPS", pd.Timestamp("2025-03-31")], 7.46)
+        self.assertEqual(data.loc["DilutedEPS", pd.Timestamp("2024-03-31")], 6.08)
+        self.assertNotIn(pd.Timestamp("2023-03-31"), data.columns,
+                         "a date only the dataIdV2 code has must not add a column")
+
+    def test_income_stmt_eps_v2_fallback_chunked(self):
+        """The codes are also requested, and used, on the chunked-request path."""
+        data, requested, eps_code = self._run_eps_v2_scenario(legacy_eps=False, chunked=True)
+
+        self.assertGreater(len(requested), 1, "expected chunked requests")
+        self.assertEqual(sum(eps_code in u for u in requested), 1)
+        self.assertEqual(data.loc["DilutedEPS", pd.Timestamp("2025-03-31")], 0.80)
 
     def test_chunked_fallback_is_sticky(self):
         """After one timeout, subsequent fundamentals fetches must skip the
@@ -1307,15 +1464,6 @@ class TestTickerMiscFinancials(unittest.TestCase):
         data_cached = self.ticker.calendar
         self.assertIs(data, data_cached, "data not cached")
 
-    # # sustainability stopped working
-    # def test_sustainability(self):
-    #     data = self.ticker.sustainability
-    #     self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
-    #     self.assertFalse(data.empty, "data is empty")
-
-    #     data_cached = self.ticker.sustainability
-    #     self.assertIs(data, data_cached, "data not cached")
-
     # def test_shares(self):
     #     data = self.ticker.shares
     #     self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
@@ -1394,6 +1542,36 @@ class TestTickerAnalysts(unittest.TestCase):
         data_cached = self.ticker.upgrades_downgrades
         self.assertIs(data, data_cached, "data not cached")
 
+    def test_top_analysts(self):
+        data = self.ticker.top_analysts
+        self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
+        self.assertFalse(data.empty, "data is empty")
+        self.assertEqual(data.index.name, "Firm")
+
+        data_cached = self.ticker.top_analysts
+        self.assertIs(data, data_cached, "data not cached")
+
+    def test_top_analysts_parsing_and_paging(self):
+        def item(firm, score, rating, target, date):
+            return {"analyst": firm, "fin_score": {"raw": score, "fmt": round(score)}, "dir": {"raw": 70.5},
+                    "pt": {"raw": 95.1}, "rating_current": rating, "pt_current": target, "announcement_date": date}
+
+        pages = [{"items": [item("Wedbush", 72.2, "Outperform", 298.0, "2026-10-30"),
+                            item("UBS", 60.0, "Buy", 340.0, "2026-11-18")], "total": 3},
+                 {"items": [item("Citizens", 55.0, "Market Outperform", 275.0, "2026-10-31")], "total": 3}]
+        ticker = yf.Ticker("AMZN", session=self.session)
+        with patch.object(ticker._quote._data, "get_raw_json", side_effect=pages) as get:
+            data = ticker.top_analysts
+        self.assertEqual([c.kwargs["params"]["offset"] for c in get.call_args_list], [0, 2])
+        self.assertEqual(list(data.index), ["Wedbush", "UBS", "Citizens"])
+        self.assertEqual(list(data.columns), ["Overall Score", "Direction Score", "Price Score", "Rating", "Price Target", "Date"])
+        self.assertEqual(data.loc["UBS", "Price Target"], 340.0)
+        self.assertEqual(data.loc["UBS", "Date"], pd.Timestamp("2026-11-18"))
+
+        ticker = yf.Ticker("^GSPC", session=self.session)
+        with patch.object(ticker._quote._data, "get_raw_json", return_value={"items": [], "total": 0}):
+            self.assertTrue(ticker.top_analysts.empty)
+
     def test_analyst_price_targets(self):
         data = self.ticker.analyst_price_targets
         self.assertIsInstance(data, dict, "data has wrong type")
@@ -1447,6 +1625,7 @@ class TestTickerAnalysts(unittest.TestCase):
         attributes = [
             'recommendations',
             'upgrades_downgrades',
+            'top_analysts',
             'earnings_estimate',
             'revenue_estimate',
             'earnings_history',
@@ -2158,3 +2337,85 @@ def suite():
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestCalendarTimezoneIndependence(unittest.TestCase):
+    """calendarEvents dates must not depend on the server's local timezone.
+
+    Yahoo encodes dividendDate/exDividendDate as midnight-UTC epochs and
+    earningsDate as 21:00 UTC. Parsing them with naive fromtimestamp()
+    shifts the calendar date: one day early west of UTC (dividends), one
+    day late east of ~UTC+3 (earnings).
+    """
+
+    _PAYLOAD = {
+        "quoteSummary": {
+            "result": [{
+                "calendarEvents": {
+                    "dividendDate": 1796860800,    # 2026-12-10T00:00:00Z
+                    "exDividendDate": 1795046400,  # 2026-11-19T00:00:00Z
+                    "earnings": {
+                        "earningsDate": [1801083600],  # 2027-01-27T21:00:00Z
+                    },
+                }
+            }],
+            "error": None,
+        }
+    }
+
+    def _calendar_in_tz(self, tzname):
+        import os
+        import time
+        old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = tzname
+        time.tzset()
+        try:
+            tkr = yf.Ticker("MSFT")
+            with patch("yfinance.scrapers.quote.Quote._fetch", return_value=self._PAYLOAD):
+                tkr._quote._fetch_calendar()
+                return dict(tkr._quote._calendar)
+        finally:
+            if old_tz is None:
+                del os.environ["TZ"]
+            else:
+                os.environ["TZ"] = old_tz
+            time.tzset()
+
+    def test_calendar_dates_do_not_depend_on_server_timezone(self):
+        import datetime
+        expected = {
+            "Dividend Date": datetime.date(2026, 12, 10),
+            "Ex-Dividend Date": datetime.date(2026, 11, 19),
+            "Earnings Date": [datetime.date(2027, 1, 27)],
+        }
+        for tzname in ("America/New_York", "UTC", "Asia/Tokyo"):
+            with self.subTest(tz=tzname):
+                cal = self._calendar_in_tz(tzname)
+                for key, want in expected.items():
+                    self.assertEqual(cal[key], want,
+                                     f"{key} wrong under TZ={tzname}: {cal[key]!r}")
+
+
+class TestCorporateActions(unittest.TestCase):
+    def test_dates_and_amounts(self):
+        def action(epoch_ms, event_type, **meta):
+            return {"header": event_type.title(), "message": "",
+                    "meta": {"eventType": event_type, "dateEpochMs": epoch_ms, **meta}}
+
+        # Dates are sent as midnight in the exchange timezone
+        payload = {"quoteSummary": {"result": [{"corporateActions": {"corporateActions": [
+            action(1796101200000, "DIVIDEND", amount="0.53"),  # 2026-12-01 00:00 New York
+            action(1796050800000, "DIVIDEND", amount="45"),    # 2026-12-01 00:00 Tokyo
+            action(1796101200000, "SPLIT", splitRatio="1:20"),
+        ]}}]}}
+        ticker = yf.Ticker("KO")
+        with patch.object(ticker._quote, "_fetch", return_value=payload):
+            df = ticker.corporate_actions
+        self.assertEqual(list(df.index), [pd.Timestamp("2026-12-01")] * 3)
+        self.assertEqual(list(df["Amount"].iloc[:2]), [0.53, 45.0])
+        self.assertEqual(df["Ratio"].iloc[2], "1:20")
+
+        ticker = yf.Ticker("AAPL")
+        empty = {"quoteSummary": {"result": [{"corporateActions": {"corporateActions": []}}]}}
+        with patch.object(ticker._quote, "_fetch", return_value=empty):
+            self.assertTrue(ticker.corporate_actions.empty)

@@ -10,8 +10,6 @@ from yfinance.exceptions import YFDataException
 _QUOTE_SUMMARY_URL_ = f"{_BASE_URL_}/v10/finance/quoteSummary"
 
 class Holders:
-    _SCRAPE_URL_ = 'https://finance.yahoo.com/quote'
-
     def __init__(self, data: YfData, symbol: str):
         self._data = data
         self._symbol = symbol
@@ -182,10 +180,9 @@ class Holders:
             del owner["maxAge"]
         df = pd.DataFrame(holders)
         if not df.empty:
-            if "positionDirectDate" in df:
-                df["positionDirectDate"] = pd.to_datetime(df["positionDirectDate"], unit="s")
-            if "latestTransDate" in df:
-                df["latestTransDate"] = pd.to_datetime(df["latestTransDate"], unit="s")
+            for col in ["positionDirectDate", "positionIndirectDate", "latestTransDate"]:
+                if col in df:
+                    df[col] = pd.to_datetime(df[col], unit="s")
 
             df = df.rename(columns={
                 "name": "Name",

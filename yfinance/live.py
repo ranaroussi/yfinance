@@ -152,12 +152,17 @@ class AsyncWebSocket(BaseWebSocket):
         if self.verbose:
             print("Listening for messages...")
 
-        # Start heartbeat subscription task
-        if self._heartbeat_task is None:
-            self._heartbeat_task = asyncio.create_task(self._periodic_subscribe())
-
         while True:
             try:
+                if self._ws is None:
+                    # Connection was lost, open a new one and subscribe again
+                    await self._connect()
+                    await self._ws.send(json.dumps({"subscribe": list(self._subscriptions)}))
+
+                # The heartbeat stops on a failed send, e.g. after the connection dropped
+                if self._heartbeat_task is None or self._heartbeat_task.done():
+                    self._heartbeat_task = asyncio.create_task(self._periodic_subscribe())
+
                 async for message in self._ws:
                     message_json = json.loads(message)
                     encoded_data = message_json.get("message", "")
@@ -192,20 +197,25 @@ class AsyncWebSocket(BaseWebSocket):
                 if self.verbose:
                     print("Error while listening to messages: %s", e)
 
-                # Attempt to reconnect if connection drops
-                self.logger.info("Attempting to reconnect...")
-                if self.verbose:
-                    print("Attempting to reconnect...")
-                await asyncio.sleep(3)  # backoff
-                await self._connect()
+            # Attempt to reconnect if connection drops, or if server closed
+            # it normally ('async for' then ends without an error)
+            self.logger.info("Attempting to reconnect...")
+            if self.verbose:
+                print("Attempting to reconnect...")
+            await asyncio.sleep(3)  # backoff
+            if self._ws is not None:
+                await self._ws.close()
+                self._ws = None
 
     async def close(self):
         """Close the WebSocket connection."""
         if self._heartbeat_task:
             self._heartbeat_task.cancel()
+            self._heartbeat_task = None
 
         if self._ws is not None:  # and not self._ws.closed:
             await self._ws.close()
+            self._ws = None
             self.logger.info("WebSocket connection closed.")
             if self.verbose:
                 print("WebSocket connection closed.")
@@ -339,6 +349,7 @@ class WebSocket(BaseWebSocket):
         """Close the WebSocket connection."""
         if self._ws is not None:
             self._ws.close()
+            self._ws = None
             self.logger.info("WebSocket connection closed.")
             if self.verbose:
                 print("WebSocket connection closed.")

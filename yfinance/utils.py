@@ -22,6 +22,7 @@
 from __future__ import print_function
 
 import datetime as _datetime
+import importlib.util
 import logging
 import re
 import re as _re
@@ -193,7 +194,7 @@ def get_yf_logger():
 
 
 def enable_debug_mode():
-    warnings.warn("enable_debug_mode() is replaced by: yf.config.debug.logging = True (or False to disable)", DeprecationWarning)
+    warnings.warn("enable_debug_mode() is replaced by: yf.config.debug.logging = True (or False to disable)", DeprecationWarning, stacklevel=2)
     _enable_debug_mode()
 
 def _enable_debug_mode():
@@ -452,10 +453,13 @@ def snake_case_2_camelCase(s):
 
 
 def _parse_user_dt(dt, exchange_tz=_tz.utc):
-    if isinstance(dt, int):
-        dt = _pd.Timestamp(dt, unit="s", tz=exchange_tz)
+    if isinstance(dt, (int, _np.integer)):
+        dt = _pd.Timestamp(int(dt), unit="s", tz=exchange_tz)
     else:
         # Convert str/date -> datetime, set tzinfo=exchange, get timestamp:
+        if isinstance(dt, _np.datetime64):
+            # Read like a naive datetime below, i.e. in the exchange's timezone
+            dt = _pd.Timestamp(dt)
         if isinstance(dt, str):
             dt = _datetime.datetime.strptime(str(dt), '%Y-%m-%d')
         if isinstance(dt, _datetime.date) and not isinstance(dt, _datetime.datetime):
@@ -625,6 +629,18 @@ def set_df_tz(df, interval, tz):
         df.index = df.index.tz_localize("UTC")
     df.index = df.index.tz_convert(tz)
     return df
+
+
+def require_repair_dependencies():
+    # Price repair needs packages that only install with the 'repair' extra.
+    # Check up front, so the user is told what to install instead of
+    # hitting a bare ModuleNotFoundError part-way through a repair.
+    missing = [pkg for module, pkg in (("scipy", "scipy"), ("sklearn", "scikit-learn"))
+               if importlib.util.find_spec(module) is None]
+    if missing:
+        raise ImportError(
+            f"Price repair (repair=True) requires {' and '.join(missing)}. "
+            "Install with: pip install 'yfinance[repair]'")
 
 
 def fix_Yahoo_returning_prepost_unrequested(quotes, interval, tradingPeriods):

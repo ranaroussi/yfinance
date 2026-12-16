@@ -258,8 +258,33 @@ class TickerBase:
             return data.to_dict()
         return data
 
+    def get_top_analysts(self, as_dict=False):
+        """
+        Returns a DataFrame with the latest rating of each analyst firm, as in
+        the "Top Analysts" table on Yahoo, best overall score first.
+        Scores (0-100) are Yahoo's accuracy ratings of the firm on this ticker.
+        Index: Firm
+        Columns: Overall Score  Direction Score  Price Score  Rating  Price Target  Date
+        """
+        data = self._quote.top_analysts
+        if as_dict:
+            return data.to_dict()
+        return data
+
     def get_calendar(self) -> dict:
         return self._quote.calendar
+
+    def get_corporate_actions(self, as_dict=False):
+        """
+        Returns a DataFrame with the corporate actions Yahoo shows as announced,
+        e.g. an upcoming dividend or split
+        Index: Date (ex-date for dividends)
+        Columns: Type  Amount  Ratio  Description
+        """
+        data = self._quote.corporate_actions
+        if as_dict:
+            return data.to_dict()
+        return data
 
     def get_sec_filings(self) -> dict:
         return self._quote.sec_filings
@@ -430,17 +455,15 @@ class TickerBase:
                 Return table as Python dict
                 Default is False
             freq: str
-                "yearly" or "quarterly" or "trailing"
+                "yearly" or "quarterly"
                 Default is "yearly"
         """
 
-        if self._fundamentals.earnings is None:
-            return None
-        data = self._fundamentals.earnings[freq]
+        earnings = self._fundamentals.earnings
+        data = earnings[freq]
         if as_dict:
             dict_data = data.to_dict()
-            dict_data['financialCurrency'] = 'USD' if 'financialCurrency' not in self._earnings else self._earnings[
-                'financialCurrency']
+            dict_data['financialCurrency'] = earnings['financialCurrency']
             return dict_data
         return data
 
@@ -837,12 +860,8 @@ class TickerBase:
         #####################################################
         # Define Constants
         #####################################################
-        if limit > 0 and limit <= 25:
-            size = 25
-        elif limit > 25 and limit <= 50:
-            size = 50
-        elif limit > 50 and limit <= 100:
-            size = 100
+        if limit > 0 and limit <= 100:
+            size = limit
         else:
             raise ValueError("Please use limit <= 100")
     

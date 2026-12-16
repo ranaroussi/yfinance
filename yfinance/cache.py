@@ -4,7 +4,10 @@ import os as _os
 import platformdirs as _ad
 import atexit as _atexit
 import datetime as _dt
+import io as _io
+import json as _json
 import pickle as _pkl
+from http.cookiejar import Cookie as _Cookie
 
 from .utils import get_yf_logger
 
@@ -18,20 +21,6 @@ _cache_init_lock = Lock()
 
 class _TzCacheException(Exception):
     pass
-
-
-class _TzCacheDummy:
-    """Dummy cache to use if tz cache is disabled"""
-
-    def lookup(self, tkr):
-        return None
-
-    def store(self, tkr, tz):
-        pass
-
-    @property
-    def tz_db(self):
-        return None
 
 
 class _TzCacheManager:
@@ -185,21 +174,19 @@ class _TzCache:
         db = self.get_db()
         if db is None:
             return
-        try:
-            if value is None:
-                q = _TZ_KV.delete().where(_TZ_KV.key == key)
-                q.execute()
-                return
-            with db.atomic():
-                _TZ_KV.insert(key=key, value=value).execute()
-        except _peewee.IntegrityError:
-            # Integrity error means the key already exists. Try updating the key.
-            old_value = self.lookup(key)
-            if old_value != value:
-                get_yf_logger().debug(f"Value for key {key} changed from {old_value} to {value}.")
-                with db.atomic():
-                    q = _TZ_KV.update(value=value).where(_TZ_KV.key == key)
-                    q.execute()
+        if value is None:
+            q = _TZ_KV.delete().where(_TZ_KV.key == key)
+            q.execute()
+            return
+        # Check for the key first instead of inserting and catching
+        # IntegrityError: on Python 3.11 with peewee 3.16 the failed insert
+        # keeps the database file open until the next garbage collection.
+        old_value = self.lookup(key)
+        if old_value == value:
+            return
+        if old_value is not None:
+            get_yf_logger().debug(f"Value for key {key} changed from {old_value} to {value}.")
+        _TZ_KV.replace(key=key, value=value).execute()
 
 
 def get_tz_cache():
@@ -213,20 +200,6 @@ def get_tz_cache():
 
 class _CookieCacheException(Exception):
     pass
-
-
-class _CookieCacheDummy:
-    """Dummy cache to use if Cookie cache is disabled"""
-
-    def lookup(self, tkr):
-        return None
-
-    def store(self, tkr, Cookie):
-        pass
-
-    @property
-    def Cookie_db(self):
-        return None
 
 
 class _CookieCacheManager:
@@ -322,6 +295,87 @@ class _CookieSchema(_peewee.Model):
         without_rowid = True
 
 
+
+_COOKIE_ATTRS = ("version", "name", "value", "port", "port_specified", "domain",
+                 "domain_specified", "domain_initial_dot", "path", "path_specified",
+                 "secure", "expires", "discard", "comment", "comment_url", "rfc2109")
+
+# Appended to the strategy name to get the key of the row holding the JSON cookie.
+_COOKIE_JSON_SUFFIX = "-json"
+
+
+def _cookies_to_json(cookies):
+    """Serialise {domain: {path: {name: http.cookiejar.Cookie}}} to JSON bytes.
+
+    JSON is used instead of pickle so that reading the cache can never execute code."""
+    out = {}
+    for domain, paths in cookies.items():
+        for path, names in paths.items():
+            for name, c in names.items():
+                d = {a: getattr(c, a) for a in _COOKIE_ATTRS}
+                d["rest"] = dict(getattr(c, "_rest", {}) or {})
+                out.setdefault(domain, {}).setdefault(path, {})[name] = d
+    return _json.dumps(out).encode("utf-8")
+
+
+def _cookies_from_json(data):
+    """Inverse of _cookies_to_json. Raises ValueError on anything unexpected."""
+    raw = _json.loads(bytes(data).decode("utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("cookie cache: unexpected format")
+    out = {}
+    for domain, paths in raw.items():
+        for path, names in paths.items():
+            for name, d in names.items():
+                kwargs = {a: d[a] for a in _COOKIE_ATTRS}
+                kwargs["rest"] = d.get("rest", {})
+                out.setdefault(domain, {}).setdefault(path, {})[name] = _Cookie(**kwargs)
+    return out
+
+
+class _CookieOnlyUnpickler(_pkl.Unpickler):
+    """Unpickler that can only rebuild http.cookiejar.Cookie objects.
+
+    Used solely to migrate cookie caches written by older yfinance versions
+    (pickle) to JSON. Any other global referenced by the pickle stream is
+    refused, so a tampered cache file cannot execute code."""
+
+    _ALLOWED = {
+        ("http.cookiejar", "Cookie"): _Cookie,
+        # emitted for http.cookiejar.Cookie by pickle protocols 0 and 1
+        ("copyreg", "_reconstructor"): __import__("copyreg")._reconstructor,
+        ("builtins", "object"): object,
+    }
+
+    def find_class(self, module, name):
+        # protocols < 3 store Python 2 module names
+        module = {"cookielib": "http.cookiejar", "copy_reg": "copyreg",
+                  "__builtin__": "builtins"}.get(module, module)
+        try:
+            return self._ALLOWED[(module, name)]
+        except KeyError:
+            raise _pkl.UnpicklingError(f"cookie cache: global '{module}.{name}' is forbidden")
+
+
+def _cookies_from_legacy_pickle(data):
+    """Load a cookie dict pickled by an older yfinance version, safely.
+
+    Returns {domain: {path: {name: Cookie}}} or raises ValueError."""
+    try:
+        raw = _CookieOnlyUnpickler(_io.BytesIO(bytes(data))).load()
+    except Exception as e:
+        raise ValueError(f"cookie cache: legacy pickle unreadable ({e})") from e
+    if not isinstance(raw, dict):
+        raise ValueError("cookie cache: unexpected format")
+    for paths in raw.values():
+        if not isinstance(paths, dict):
+            raise ValueError("cookie cache: unexpected format")
+        for names in paths.values():
+            if not isinstance(names, dict) or not all(isinstance(c, _Cookie) for c in names.values()):
+                raise ValueError("cookie cache: unexpected format")
+    return raw
+
+
 class _CookieCache:
     def __init__(self):
         self.initialised = -1
@@ -373,12 +427,49 @@ class _CookieCache:
         if self.initialised == 0:  # failure
             return None
 
+        _bad = (ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError)
+        json_key = strategy + _COOKIE_JSON_SUFFIX
+
+        # The JSON cookie lives in its own row. The row named just `strategy`
+        # belongs to yfinance <= 1.8.0, which reads it with pickle.loads and
+        # breaks on anything else, so it is never rewritten here.
         try:
-            data =  _CookieSchema.get(_CookieSchema.strategy == strategy)
-            cookie = _pkl.loads(data.cookie_bytes)
-            return {'cookie':cookie, 'age':_dt.datetime.now()-data.fetch_date}
+            data = _CookieSchema.get(_CookieSchema.strategy == json_key)
+            try:
+                cookie = _cookies_from_json(data.cookie_bytes)
+                return {'cookie':cookie, 'age':_dt.datetime.now()-data.fetch_date}
+            except _bad as e:
+                get_yf_logger().debug(f"Discarding unreadable cached cookie: {e}")
+        except _CookieSchema.DoesNotExist:
+            pass
+
+        try:
+            data = _CookieSchema.get(_CookieSchema.strategy == strategy)
         except _CookieSchema.DoesNotExist:
             return None
+
+        try:
+            # Written by an older yfinance that pickled the cookie. Read it with
+            # a restricted unpickler (only http.cookiejar.Cookie allowed).
+            cookie = _cookies_from_legacy_pickle(data.cookie_bytes)
+        except _bad:
+            try:
+                cookie = _cookies_from_json(data.cookie_bytes)
+            except _bad as e:
+                get_yf_logger().debug(f"Discarding unreadable cached cookie: {e}")
+                return None
+            # JSON in the legacy row: written by a dev build that stored JSON
+            # under this key. Old versions cannot read it, so move it to the
+            # JSON row; they then see a cache miss and fetch their own cookie.
+            try:
+                with self.get_db().atomic():
+                    _CookieSchema.delete().where(_CookieSchema.strategy == strategy).execute()
+                    _CookieSchema.replace(strategy=json_key, fetch_date=data.fetch_date,
+                                          cookie_bytes=_cookies_to_json(cookie)).execute()
+                get_yf_logger().debug("Moved JSON cookie out of the legacy cache row")
+            except Exception as e:
+                get_yf_logger().debug(f"Failed to move JSON cookie out of the legacy cache row: {e}")
+        return {'cookie':cookie, 'age':_dt.datetime.now()-data.fetch_date}
 
     def store(self, strategy, cookie):
         if self.dummy:
@@ -393,14 +484,17 @@ class _CookieCache:
         db = self.get_db()
         if db is None:
             return
+        # Only the JSON row is written; see lookup() for why the row named
+        # just `strategy` is left alone.
+        json_key = strategy + _COOKIE_JSON_SUFFIX
         try:
-            q = _CookieSchema.delete().where(_CookieSchema.strategy == strategy)
+            q = _CookieSchema.delete().where(_CookieSchema.strategy == json_key)
             q.execute()
             if cookie is None:
                 return
             with db.atomic():
-                cookie_pkl = _pkl.dumps(cookie, _pkl.HIGHEST_PROTOCOL)
-                _CookieSchema.insert(strategy=strategy, cookie_bytes=cookie_pkl).execute()
+                cookie_json = _cookies_to_json(cookie)
+                _CookieSchema.insert(strategy=json_key, cookie_bytes=cookie_json).execute()
         except _peewee.IntegrityError:
             raise
             # # Integrity error means the strategy already exists. Try updating the strategy.
@@ -423,20 +517,6 @@ def get_cookie_cache():
 
 class _ISINCacheException(Exception):
     pass
-
-
-class _ISINCacheDummy:
-    """Dummy cache to use if isin cache is disabled"""
-
-    def lookup(self, isin):
-        return None
-
-    def store(self, isin, tkr):
-        pass
-
-    @property
-    def tz_db(self):
-        return None
 
 
 class _ISINCacheManager:
@@ -587,31 +667,27 @@ class _ISINCache:
         db = self.get_db()
         if db is None:
             return
-        try:
-            if value is None:
-                q = _ISIN_KV.delete().where(_ISIN_KV.key == key)
-                q.execute()
-                return
+        if value is None:
+            q = _ISIN_KV.delete().where(_ISIN_KV.key == key)
+            q.execute()
+            return
 
-            # Remove existing rows with same value that are older than 1 week
-            one_week_ago = _dt.datetime.now() - _dt.timedelta(weeks=1)
-            old_rows_query = _ISIN_KV.delete().where(
-                (_ISIN_KV.value == value) & 
-                (_ISIN_KV.created_at < one_week_ago)
-            )
-            old_rows_query.execute()
+        # Remove existing rows with same value that are older than 1 week
+        one_week_ago = _dt.datetime.now() - _dt.timedelta(weeks=1)
+        old_rows_query = _ISIN_KV.delete().where(
+            (_ISIN_KV.value == value) &
+            (_ISIN_KV.created_at < one_week_ago)
+        )
+        old_rows_query.execute()
 
-            with db.atomic():
-                _ISIN_KV.insert(key=key, value=value).execute()
-
-        except _peewee.IntegrityError:
-            # Integrity error means the key already exists. Try updating the key.
-            old_value = self.lookup(key)
-            if old_value != value:
-                get_yf_logger().debug(f"Value for key {key} changed from {old_value} to {value}.")
-                with db.atomic():
-                    q = _ISIN_KV.update(value=value, created_at=_dt.datetime.now()).where(_ISIN_KV.key == key)
-                    q.execute()
+        # Check for the key first instead of inserting and catching
+        # IntegrityError, for the same reason as in _TzCache.store().
+        old_value = self.lookup(key)
+        if old_value == value:
+            return
+        if old_value is not None:
+            get_yf_logger().debug(f"Value for key {key} changed from {old_value} to {value}.")
+        _ISIN_KV.replace(key=key, value=value, created_at=_dt.datetime.now()).execute()
 
 
 def get_isin_cache():

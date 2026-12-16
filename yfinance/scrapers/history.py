@@ -19,6 +19,77 @@ from yfinance.exceptions import YFDataException, YFInvalidPeriodError, YFPricesM
 
 _CURRENCY_CONVERSIONS = {'GBp': 0.01, 'ZAc': 0.01, 'ILA': 0.01}  # GBp = pence, ZAc = South African cents, ILA = Israeli agorot
 
+_INTERVAL_FREQ = {
+    "1m": pd.offsets.Minute(1),
+    "2m": pd.offsets.Minute(2),
+    "5m": pd.offsets.Minute(5),
+    "15m": pd.offsets.Minute(15),
+    "30m": pd.offsets.Minute(30),
+    "60m": pd.offsets.Minute(60),
+    "90m": pd.offsets.Minute(90),
+    "1h": pd.offsets.Hour(1),
+    "1d": pd.offsets.BDay(),
+    "1wk": pd.offsets.Week(weekday=0),
+    "1mo": pd.offsets.MonthBegin(),
+    "3mo": pd.offsets.QuarterBegin(),
+}
+
+
+def _can_conform_to_freq(index: pd.DatetimeIndex, interval: str, freq: pd.offsets.BaseOffset) -> bool:
+    """Fast O(1) endpoint check to reject indexes with gaps before pandas's full-range validation."""
+    n = len(index)
+    if n == 0:
+        return False
+    start = index[0]
+    if pd.isna(start):
+        return False
+    if n == 1:
+        return True
+    end = index[-1]
+    if pd.isna(end) or end <= start:
+        return False
+
+    if interval == "1d":
+        d0, d1 = start.date(), end.date()
+        return d0.weekday() < 5 and d1.weekday() < 5 and int(np.busday_count(d0, d1)) + 1 == n
+    if interval == "1wk":
+        d0, d1 = start.date(), end.date()
+        return d0.weekday() == 0 and d1.weekday() == 0 and (d1 - d0).days == (n - 1) * 7
+    if interval == "1mo":
+        d0, d1 = start.date(), end.date()
+        return d0.day == 1 and d1.day == 1 and (d1.year - d0.year) * 12 + (d1.month - d0.month) == n - 1
+    if interval == "3mo":
+        d0, d1 = start.date(), end.date()
+        return d0.day == 1 and d1.day == 1 and (d1.year - d0.year) * 12 + (d1.month - d0.month) == (n - 1) * 3
+    if isinstance(freq, pd.offsets.Tick):
+        try:
+            return (end - start) == (n - 1) * pd.Timedelta(freq)
+        except (ValueError, OverflowError):
+            return False
+    return True
+
+
+def _set_index_freq(df: pd.DataFrame, interval_user: str) -> pd.DataFrame:
+    if interval_user not in _INTERVAL_FREQ or df.empty or not isinstance(df.index, pd.DatetimeIndex):
+        return df
+    freq = _INTERVAL_FREQ[interval_user]
+    if interval_user == "3mo":
+        # Yahoo anchors quarters on the first row's month
+        start = df.index[0]
+        if pd.isna(start):
+            return df
+        freq = pd.offsets.QuarterBegin(startingMonth=start.month)
+    if not _can_conform_to_freq(df.index, interval_user, freq):
+        return df
+    try:
+        df.index.freq = freq
+    except ValueError:
+        # Index contains gaps (e.g. long trading halts, delisting,
+        # holiday-shortened weeks) so a regular frequency cannot be set.
+        pass
+    return df
+
+
 _PriceShiftDetection = namedtuple(
     '_PriceShiftDetection', ['up', 'down', 'workings'])
 
@@ -169,13 +240,18 @@ class PriceHistory:
                 period = '1mo'
         else:
             period_user = period
+
+        if repair:
+            utils.require_repair_dependencies()
+
         if repair and interval in ["5d", "1wk", "1mo", "3mo"]:
             # Yahoo's way of adjusting mutiday intervals is fundamentally broken.
             # Have to fetch 1d, adjust, then resample.
             if interval == '5d':
                 raise ValueError("Yahoo's interval '5d' is nonsense, not supported with repair")
-            if start is None and end is None and period is not None:
-                # Convert period to start -> end
+            if start is None and end is None and period is not None and period.lower() != 'max':
+                # Convert period to start -> end. 'max' is not a duration,
+                # it is handled below like for any other interval.
                 tz = self.tz
                 if tz is None:
                     # Every valid ticker has a timezone. A missing timezone is a problem.
@@ -243,6 +319,11 @@ class PriceHistory:
                     else:
                         start = end - 3122064000  # 99 years
                     start += 5 # allow for processing time
+                    # 'max' is now explicit start/end: clear it so the
+                    # validRanges check below does not reject the request
+                    # when Yahoo returns a truncated validRanges (e.g.
+                    # ['1d', '5d']) that omits 'max' (#2014).
+                    period = None
             elif start and end:
                 raise ValueError("Setting period, start and end is nonsense. Set maximum 2 of them.")
             elif start or end:
@@ -430,6 +511,9 @@ class PriceHistory:
                 'Adj Close': quotes2['Adj Close'].last(),
                 'Volume': quotes2['Volume'].sum()
             })
+            # Drop 30m bins with no 15m bar, e.g. nights and weekends,
+            # else they appear as all-NaN rows when keepna=True
+            quotes = quotes[quotes2.size() > 0]
 
         if not self._history_metadata_formatted:
             self._history_metadata = utils.format_history_metadata(self._history_metadata)#, tradingPeriodsOnly=True)
@@ -657,34 +741,7 @@ class PriceHistory:
 
         # Set freq on regular-interval data so downstream libraries (e.g.
         # sktime) can rely on a meaningful frequency instead of None.
-        # Intraday intervals map to fixed minute/hour offsets; market-hour
-        # grids (and holiday/weekend gaps) that are not perfectly regular
-        # are handled by the ValueError fallback below.
-        _INTERVAL_FREQ = {
-            "1m": pd.offsets.Minute(1),
-            "2m": pd.offsets.Minute(2),
-            "5m": pd.offsets.Minute(5),
-            "15m": pd.offsets.Minute(15),
-            "30m": pd.offsets.Minute(30),
-            "60m": pd.offsets.Minute(60),
-            "90m": pd.offsets.Minute(90),
-            "1h": pd.offsets.Hour(1),
-            "1d": pd.offsets.BDay(),
-            "1wk": pd.offsets.Week(weekday=0),
-            "1mo": pd.offsets.MonthBegin(),
-            "3mo": pd.offsets.QuarterBegin(),
-        }
-        if interval_user in _INTERVAL_FREQ and not df.empty:
-            freq = _INTERVAL_FREQ[interval_user]
-            if interval_user == "3mo":
-                # Yahoo anchors quarters on the first row's month
-                freq = pd.offsets.QuarterBegin(startingMonth=df.index[0].month)
-            try:
-                df.index.freq = freq
-            except ValueError:
-                # Index contains gaps (e.g. long trading halts, delisting,
-                # holiday-shortened weeks) so a regular frequency cannot be set.
-                pass
+        df = _set_index_freq(df, interval_user)
 
         # Don't care that Pandas hid this. If they do it to improve performance, we do it.
         df = df._consolidate()
@@ -824,6 +881,9 @@ class PriceHistory:
         elif target_interval == '3mo':
             if period == 'ytd':
                 align_month = 'JAN'
+            elif period == 'max' and not df.empty:
+                # Yahoo anchors 'max' quarters on the first month of data
+                align_month = df.index[0].strftime('%b').upper()
             else:
                 align_month = _datetime.datetime.now().strftime('%b').upper()
             resample_period = f"QS-{align_month}"
@@ -842,12 +902,16 @@ class PriceHistory:
             resample_map['Adj Close'] = resample_map['Close']
         if 'Capital Gains' in df.columns:
             resample_map['Capital Gains'] = 'sum'
-        df.loc[df['Stock Splits']==0.0, 'Stock Splits'] = 1.0
+        # Event columns are absent if history() called with actions=False
+        resample_map = {k: v for k, v in resample_map.items() if k in df.columns}
+        if 'Stock Splits' in df.columns:
+            df.loc[df['Stock Splits']==0.0, 'Stock Splits'] = 1.0
         if origin != 'epoch':
             df2 = df.resample(resample_period, label='left', closed='left', origin=origin).agg(resample_map)
         else:
             df2 = df.resample(resample_period, label='left', closed='left', offset=offset).agg(resample_map)
-        df2.loc[df2['Stock Splits']==1.0, 'Stock Splits'] = 0.0
+        if 'Stock Splits' in df2.columns:
+            df2.loc[df2['Stock Splits']==1.0, 'Stock Splits'] = 0.0
 
         # Handle NaNs from very long holidays.
         prev_close = df2['Close'].shift(1).ffill()

@@ -20,6 +20,9 @@ Analysis
    get_upgrades_downgrades
    upgrades_downgrades
 
+   get_top_analysts
+   top_analysts
+
    get_sustainability
    sustainability
 
