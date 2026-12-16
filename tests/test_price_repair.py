@@ -1,5 +1,7 @@
 from tests.context import yfinance as yf
 from tests.context import session_gbl
+from yfinance.scrapers.history import PriceHistory
+from yfinance.utils import _dts_in_same_interval
 
 import unittest
 from unittest import mock
@@ -42,6 +44,16 @@ class TestPriceRepairAssumptions(unittest.TestCase):
                     # dfr = dat._lazy_load_price_history()._resample(df_1d, '1d', interval, period)
                     dfr = dat.history(interval=interval, period=period, repair=True)
 
+                    # Yahoo may append a live daily row inside the final YTD week.
+                    # Ignore it for comparison, but do not add its volume: Yahoo's
+                    # weekly bar may already include it.
+                    if (interval == '1wk' and period == 'ytd' and not dfr.empty
+                            and len(df_truth) == len(dfr) + 1 and df_truth.index[:-1].equals(dfr.index)):
+                        week, live = df_truth.index[-2:]
+                        anchor = _dt.date(live.year, 1, 1)
+                        if week < live and _dts_in_same_interval(week, live, '1wk', week_anchor=anchor):
+                            df_truth = df_truth.iloc[:-1]
+
                     debug = False
                     if len(dfr) != len(df_truth):
                         if dfr.index[1] == df_truth.index[0]:
@@ -82,14 +94,41 @@ class TestPriceRepairAssumptions(unittest.TestCase):
                         print(f"  - interval = {interval}")
                         print(f"  - period = {period}")
                         print("- df_truth:")
-                        print(df_truth[['Open', 'Close', 'Volume']])
+                        print(df_truth[['Open', 'Close', 'Volume']].iloc[:6])
+                        print("...")
+                        print(df_truth[['Open', 'Close', 'Volume']].iloc[-5:])
                         df_1d = dat.history(interval='1d', period=period)
                         print("- df_1d:")
-                        print(df_1d[['Open', 'Close', 'Volume']])
+                        print(df_1d[['Open', 'Close', 'Volume']].iloc[:6])
+                        print("...")
+                        print(df_1d[['Open', 'Close', 'Volume']].iloc[-5:])
                         print("- dfr:")
-                        print(dfr[['Open', 'Close', 'Volume']])
+                        print(dfr[['Open', 'Close', 'Volume']].iloc[:6])
+                        print("...")
+                        print(dfr[['Open', 'Close', 'Volume']].iloc[-5:])
                         self.assertFalse(True)
 
+    def test_resample_weekly_ytd_uses_local_january_first(self):
+        tz = 'America/New_York'
+        history = PriceHistory(data=None, ticker='TEST', tz=tz)
+        # The first observation is not on the weekly boundary. Also cross
+        # the spring DST change and end partway through the final bucket.
+        index = _pd.DatetimeIndex(['2026-03-06', '2026-03-11', '2026-03-12', '2026-03-18'], tz=tz, name='Date')
+        daily = _pd.DataFrame({
+            'Open': [1.0, 2.0, 3.0, 4.0],
+            'High': [3.0, 4.0, 5.0, 6.0],
+            'Low': [1.0, 2.0, 3.0, 4.0],
+            'Close': [2.0, 3.0, 4.0, 5.0],
+            'Volume': [10, 20, 40, 80],
+        }, index=index)
+        with mock.patch.object(_pd.Timestamp, 'now', return_value=index[-1]):
+            weekly = history._resample(daily, '1d', '1wk', 'ytd')
+
+        expected = _pd.DataFrame({
+            'Open': [1.0, 3.0], 'Low': [1.0, 3.0], 'High': [4.0, 6.0],
+            'Close': [3.0, 5.0], 'Volume': [30, 120],
+        }, index=_pd.date_range('2026-03-05', periods=2, freq='7D', tz=tz, name='Date'))
+        _pd.testing.assert_frame_equal(weekly, expected)
 
 
 class TestPriceRepair(unittest.TestCase):
@@ -485,7 +524,8 @@ class TestPriceRepair(unittest.TestCase):
                         print(df_dbg[f_diff | _np.roll(f_diff, 1) | _np.roll(f_diff, -1)])
                         raise
 
-        bad_tkrs = ['4063.T', 'AV.L', 'CNE.L', 'MOB.ST', 'SPM.MI']
+        bad_tkrs = []
+        bad_tkrs += ['4063.T', 'AV.L', 'CNE.L', 'MOB.ST', 'SPM.MI']
         bad_tkrs.append('LA.V')  # special case - stock split error is in year 2022! why not fixed?
         bad_tkrs.append('NRDY')  # random rows missing 1:15 split, challenging to fix
         bad_tkrs.append('NFE')  # Volume genuinely spiked for few days after stock-split which confused repair

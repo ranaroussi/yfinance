@@ -672,12 +672,19 @@ def fix_Yahoo_returning_prepost_unrequested(quotes, interval, tradingPeriods):
     return quotes
 
 
-def _dts_in_same_interval(dt1, dt2, interval):
+def _dts_in_same_interval(dt1, dt2, interval, *, week_anchor: Optional[_datetime.date] = None):
     # Check if second date dt2 in interval starting at dt1
 
     if interval == '1d':
         last_rows_same_interval = dt1.date() == dt2.date()
     elif interval == "1wk":
+        if week_anchor is not None:
+            # The anchor is a week start in the timestamps' local calendar.
+            # Count calendar days so DST doesn't shift a weekly boundary.
+            week1 = (dt1.date() - week_anchor).days // 7
+            week2 = (dt2.date() - week_anchor).days // 7
+            return dt1 <= dt2 and week1 == week2
+
         # A holiday can move the first bar to Tuesday or later. A rolling
         # seven-day window would then include Monday from the next week.
         last_rows_same_interval = dt1 <= dt2 and dt1.isocalendar()[:2] == dt2.isocalendar()[:2]
