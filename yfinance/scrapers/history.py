@@ -160,6 +160,8 @@ class PriceHistory:
     def __init__(self, data, ticker, tz, session=None):
         self._data = data
         self.ticker = ticker.upper()
+        # Exchange timezone, or a function(timeout) that fetches it: then the
+        # first history() call fetches it with the caller's timeout.
         self.tz = tz
         self.session = session or new_session()
 
@@ -227,6 +229,9 @@ class PriceHistory:
                 If True, then raise errors as Exceptions instead of logging.
         """
         logger = utils.get_yf_logger()
+
+        if callable(self.tz):
+            self.tz = self.tz(timeout)
 
         if raise_errors:
             warnings.warn("'raise_errors' deprecated, do: yf.config.debug.hide_exceptions = False", DeprecationWarning, stacklevel=5)
