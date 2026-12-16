@@ -808,7 +808,7 @@ class TestDividendsConvertFx(unittest.TestCase):
 
         def fake_history(ph, *args, **kwargs):
             requested.append(ph.ticker)
-            return _pd.DataFrame({"Close": [rates[ph.ticker]]})
+            return _pd.DataFrame({"Close": [rates[ph.ticker]]}, index=idx)
 
         idx = _pd.DatetimeIndex([_pd.Timestamp("2025-01-10", tz="America/New_York")])
         ph = yf.scrapers.history.PriceHistory(None, "TEST", "America/New_York", session=object())
@@ -831,7 +831,7 @@ class TestDividendsConvertFx(unittest.TestCase):
 
         def fake_history(ph, *args, **kwargs):
             created.append((ph.ticker, ph.tz, ph.session))
-            return _pd.DataFrame({"Close": [0.5]})
+            return _pd.DataFrame({"Close": [0.5]}, index=idx)
 
         idx = _pd.DatetimeIndex([_pd.Timestamp("2025-01-10", tz="Europe/London")])
         ph = yf.scrapers.history.PriceHistory(None, "TEST", "Europe/London", session=session)
@@ -840,6 +840,17 @@ class TestDividendsConvertFx(unittest.TestCase):
         with mock.patch.object(yf.scrapers.history.PriceHistory, "history", fake_history):
             ph._dividends_convert_fx(divs, "GBP", repair=True)
         self.assertEqual(created, [(t, "Europe/London", session) for t in ("GBP=X", "ZAR=X", "GBP=X")])
+
+    def test_dividends_convert_fx_uses_rate_on_dividend_date(self):
+        fx_idx = _pd.DatetimeIndex(["2024-01-05", "2024-01-08", "2024-01-09", "2026-12-04"], tz="Europe/London")
+        fx = _pd.DataFrame({"Close": [0.5, 0.6, 0.7, 0.9]}, index=fx_idx)
+        # Before first rate, a Saturday, and a Tuesday
+        idx = _pd.DatetimeIndex(["2023-12-01", "2024-01-06", "2024-01-09"], tz="Asia/Hong_Kong")
+        divs = _pd.DataFrame({"Dividends": [1.0, 1.0, 1.0], "currency": "USD"}, index=idx)
+        ph = yf.scrapers.history.PriceHistory(None, "TEST", "Asia/Hong_Kong", session=object())
+        with mock.patch.object(yf.scrapers.history.PriceHistory, "history", return_value=fx):
+            divs = ph._dividends_convert_fx(divs, "GBP")
+        self.assertEqual(divs["Dividends"].tolist(), [0.5, 0.5, 0.7])
 
 
 class TestPriceRepairLevelShift(unittest.TestCase):
