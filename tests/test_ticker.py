@@ -1035,10 +1035,10 @@ class TestTickerMiscFinancials(unittest.TestCase):
         self._run_chunked_fallback_scenario("cash-flow", "get_cashflow")
 
     def _run_eps_v2_scenario(self, legacy_eps, chunked=False, legacy_revenue=True):
-        """Issues #3083 / #3095: fake Yahoo where the TotalRevenue and DilutedEPS
-        dataIdV2 codes have data, and every other type is empty (only 'meta'),
-        as Yahoo answers now. The legacy DilutedEPS / TotalRevenue rows have
-        data only if `legacy_eps` / `legacy_revenue`.
+        """Issues #3083 / #3095: fake Yahoo where the TotalRevenue, DilutedEPS and
+        DividendPerShare dataIdV2 codes have data, and every other type is empty
+        (only 'meta'), as Yahoo answers now. The legacy DilutedEPS / TotalRevenue
+        rows have data only if `legacy_eps` / `legacy_revenue`.
         Returns the income statement, the requested URLs and the EPS code."""
         from unittest.mock import patch, MagicMock
         import json as _json
@@ -1046,6 +1046,7 @@ class TestTickerMiscFinancials(unittest.TestCase):
         v2_map = const.fundamentals_v2_fallback_keys["financials"]
         eps_code = v2_map["DilutedEPS"] + "_12M"
         rev_code = v2_map["TotalRevenue"] + "_12M"
+        dps_code = v2_map["DividendPerShare"] + "_12M"
         ts1, ts2 = 1711843200, 1743379200  # 2024-03-31, 2025-03-31
         ts0 = 1680220800  # 2023-03-31, only the EPS code has it
         requested = []
@@ -1073,6 +1074,10 @@ class TestTickerMiscFinancials(unittest.TestCase):
                     entry[kf] = [{"dataIdV2": kf[:5], "asOfDate": "2023-03-31", "restatedValue": {"raw": 0.70}},
                                  {"dataIdV2": kf[:5], "asOfDate": "2024-03-31", "restatedValue": {"raw": 0.76}},
                                  {"dataIdV2": kf[:5], "asOfDate": "2025-03-31", "restatedValue": {"raw": 0.80}}]
+                elif kf == dps_code:
+                    entry["timestamp"] = [ts1, ts2]
+                    entry[kf] = [{"dataIdV2": kf[:5], "asOfDate": "2024-03-31", "restatedValue": {"raw": 0.43}},
+                                 {"dataIdV2": kf[:5], "asOfDate": "2025-03-31", "restatedValue": {"raw": 0.49}}]
                 result.append(entry)
             resp = MagicMock()
             resp.text = _json.dumps({"timeseries": {"result": result}})
@@ -1116,6 +1121,16 @@ class TestTickerMiscFinancials(unittest.TestCase):
         self.assertEqual(data.loc["TotalRevenue", pd.Timestamp("2025-03-31")], 19.3e9)
         self.assertEqual(data.loc["TotalRevenue", pd.Timestamp("2024-03-31")], 18.5e9)
         self.assertEqual(data.loc["DilutedEPS", pd.Timestamp("2025-03-31")], 0.80)
+
+    def test_income_stmt_dividend_per_share_v2_fallback(self):
+        """Yahoo also returns legacy DividendPerShare empty for every ticker;
+        the row is filled from its dataIdV2 code."""
+        data, requested, _ = self._run_eps_v2_scenario(legacy_eps=False)
+
+        self.assertEqual(len(requested), 1)
+        self.assertIn("DividendPerShare", data.index, "DividendPerShare not filled from dataIdV2 code")
+        self.assertEqual(data.loc["DividendPerShare", pd.Timestamp("2025-03-31")], 0.49)
+        self.assertEqual(data.loc["DividendPerShare", pd.Timestamp("2024-03-31")], 0.43)
 
     def test_income_stmt_eps_v2_ignored_when_legacy_present(self):
         """Tickers that have the legacy row (e.g. AAPL) are unchanged: the code's
