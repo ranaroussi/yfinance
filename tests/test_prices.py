@@ -1,7 +1,9 @@
 from tests.context import yfinance as yf
 from tests.context import session_gbl
+from yfinance.scrapers.history import PriceHistory
 
 import unittest
+from unittest import mock
 import socket
 
 import datetime as _dt
@@ -226,6 +228,23 @@ class TestPriceHistory(unittest.TestCase):
             for interval in ["60m", "1h"]:
                 df_merged = yf.utils.safe_merge_dfs(df.copy(), divs.copy(), interval)
                 self.assertEqual(df_merged.index[df_merged["Dividends"].notna()].tolist(), expected, interval)
+
+    def test_intraday_30m_keepna_no_empty_bins(self):
+        # 30m bars are resampled from 15m bars. Resampling must not add a row
+        # for every 30 minutes without a 15m bar, e.g. all weekend.
+        dat = yf.Ticker("MSFT", session=self.session)
+        for prepost in [False, True]:
+            df30 = dat.history(period="5d", interval="30m", prepost=prepost, keepna=True)
+            df15 = dat.history(period="5d", interval="15m", prepost=prepost, keepna=True)
+            self.assertFalse(df30.empty)
+            self.assertTrue((df30.index.dayofweek < 5).all(), f"prepost={prepost}")
+            self.assertTrue(set(df30.index).issubset(set(df15.index.floor("30min"))), f"prepost={prepost}")
+
+    def test_intraday_30m_aligned_to_session_open(self):
+        # NSE opens at 09:15, so 30m bars must start at hh:15 and hh:45
+        dat = yf.Ticker("RELIANCE.NS", session=self.session)
+        df = dat.history(period="5d", interval="30m")
+        self.assertEqual(set(df.index.minute), {15, 45})
 
     def test_intraDayWithEvents(self):
         tkrs = ["BHP.AX", "IMP.JO", "BP.L", "PNL.L", "INTC"]
@@ -548,19 +567,21 @@ class TestPriceHistory(unittest.TestCase):
         # Regression for #2670: when Yahoo returns {"chart": null},
         # history() must raise YFPricesMissingError not TypeError.
         from yfinance.exceptions import YFPricesMissingError
+        yf.config.debug.hide_exceptions = False
         dat = yf.Ticker("TICKER_DOES_NOT_EXIST_XYZ", session=self.session)
         with self.assertRaises(YFPricesMissingError):
-            dat.history(period="1mo", raise_errors=True)
+            dat.history(period="1mo")
 
     def test_30m_interval_error_mentions_requested_interval(self):
         # Regression for #1029: yfinance fetches 15m data from Yahoo to build
         # 30m bars, but the internal 15m interval leaked into error messages.
         from yfinance.exceptions import YFPricesMissingError
+        yf.config.debug.hide_exceptions = False
         dat = yf.Ticker("SPY", session=self.session)
         start_d = _dt.date.today() - _dt.timedelta(days=120)
         end_d = start_d + _dt.timedelta(days=7)
         with self.assertRaises(YFPricesMissingError) as cm:
-            dat.history(start=start_d, end=end_d, interval="30m", raise_errors=True)
+            dat.history(start=start_d, end=end_d, interval="30m")
         msg = str(cm.exception)
         self.assertIn("(30m ", msg)
         self.assertNotIn("(15m ", msg)
@@ -582,16 +603,96 @@ class TestPriceHistory(unittest.TestCase):
         # #2900 resample note must still append so 30m failures do not read
         # as a 15m request.
         from yfinance.exceptions import YFPricesMissingError
+        yf.config.debug.hide_exceptions = False
         dat = yf.Ticker("SPY", session=self.session)
         start_d = _dt.date.today() - _dt.timedelta(days=120)
         end_d = start_d + _dt.timedelta(days=7)
         with self.assertRaises(YFPricesMissingError) as cm:
-            dat.history(start=start_d, end=end_d, interval="30m", raise_errors=True)
+            dat.history(start=start_d, end=end_d, interval="30m")
         msg = str(cm.exception)
         self.assertNotIn("possibly delisted", msg)
         self.assertNotIn("no price data found", msg)
         self.assertIn("data not available", msg)
         self.assertIn("(30m resampled from 15m)", msg)
+
+
+class TestPriceHistoryOffline(unittest.TestCase):
+    def test_intraday_no_trading_periods(self):
+        # Yahoo omits 'tradingPeriods' for some tickers, e.g. mutual funds.
+        # The pre/post filter must then be skipped, not raise KeyError.
+        ts = _pd.date_range("2026-11-16 14:30", periods=7, freq="1h", tz="UTC")
+        n = len(ts)
+        chart = {"chart": {"result": [{
+            "meta": {"currency": "USD", "symbol": "VFIAX",
+                     "instrumentType": "MUTUALFUND",
+                     "exchangeTimezoneName": "America/New_York",
+                     "gmtoffset": -18000, "dataGranularity": "1h",
+                     "range": "5d", "validRanges": ["1d", "5d", "1mo", "max"]},
+            "timestamp": [int(t.timestamp()) for t in ts],
+            "indicators": {"quote": [{"open": [500.0] * n, "high": [501.0] * n,
+                                       "low": [499.0] * n, "close": [500.5] * n,
+                                       "volume": [0] * n}]},
+        }], "error": None}}
+        response = mock.MagicMock(text="")
+        response.json.return_value = chart
+        data = mock.MagicMock()
+        data.get.return_value = response
+        data.cache_get.return_value = response
+
+        ph = PriceHistory(data, "VFIAX", "America/New_York")
+        df = ph.history(period="5d", interval="1h", prepost=False, raise_errors=True)
+        self.assertEqual(len(df), n)
+
+    def test_max_period_with_truncated_valid_ranges(self):
+        # Regression for #2014: Yahoo sometimes returns a truncated
+        # validRanges (e.g. ['1d', '5d']) for a ticker. history(period='max')
+        # converts 'max' to explicit period1/period2, so the stale period
+        # must not be validated against validRanges afterwards, or the
+        # request fails with YFInvalidPeriodError despite good data.
+        # Offline: the Yahoo chart response is faked, no network is used.
+        import json as _json
+        from yfinance.scrapers.history import PriceHistory
+
+        base = int(_dt.datetime(2024, 1, 2, 14, 30, tzinfo=_dt.timezone.utc).timestamp())
+        ts = [base + 86400 * i for i in range(5)]
+        chart = {"chart": {"result": [{
+            "meta": {
+                "currency": "USD", "symbol": "TEST", "exchangeName": "NMS",
+                "instrumentType": "EQUITY", "firstTradeDate": ts[0],
+                "regularMarketTime": ts[-1], "gmtoffset": -18000,
+                "timezone": "EST", "exchangeTimezoneName": "America/New_York",
+                "regularMarketPrice": 100.0, "chartPreviousClose": 99.0,
+                "dataGranularity": "1d", "range": "max",
+                "validRanges": ["1d", "5d"],
+            },
+            "timestamp": ts,
+            "indicators": {
+                "quote": [{"open": [100.0] * 5, "high": [101.0] * 5,
+                           "low": [99.0] * 5, "close": [100.5] * 5,
+                           "volume": [1000] * 5}],
+                "adjclose": [{"adjclose": [100.5] * 5}],
+            },
+        }], "error": None}}
+
+        class _FakeResp:
+            def __init__(self, payload):
+                self.text = _json.dumps(payload)
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        class _FakeData:
+            def get(self, url, params=None, timeout=None):
+                return _FakeResp(chart)
+
+            def cache_get(self, url, params=None, timeout=None):
+                return _FakeResp(chart)
+
+        ph = PriceHistory(_FakeData(), "TEST", "America/New_York")
+        df = ph.history(period="max", interval="1d", raise_errors=True)
+        self.assertEqual(len(df), 5)
+        self.assertAlmostEqual(df["Close"].iloc[0], 100.5)
 
 
 if __name__ == '__main__':

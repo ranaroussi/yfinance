@@ -2,9 +2,11 @@ import asyncio
 import json
 import unittest
 import warnings
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from yfinance.live import AsyncWebSocket, BaseWebSocket
+from websockets.asyncio.server import serve
+
+from yfinance.live import AsyncWebSocket, BaseWebSocket, WebSocket
 
 
 class TestWebSocket(unittest.TestCase):
@@ -32,6 +34,14 @@ class TestWebSocket(unittest.TestCase):
         assert "raw_base64" in decoded
         self.assertEqual(base64_message, decoded["raw_base64"])
 
+    @patch("yfinance.live.sync_connect")
+    def test_subscribe_after_close_reconnects(self, connect):
+        ws = WebSocket(verbose=False)
+        ws.subscribe("AAPL")
+        ws.close()
+        ws.subscribe("MSFT")
+        self.assertEqual(2, connect.call_count)
+
 
 class _FakeAsyncConnection:
     def __init__(self, messages):
@@ -53,12 +63,14 @@ class TestAsyncWebSocketListen(unittest.IsolatedAsyncioTestCase):
 
     async def _listen(self, handler):
         ws = AsyncWebSocket(verbose=False)
-        ws._ws = _FakeAsyncConnection([json.dumps({"message": self.message})])
+        conn = _FakeAsyncConnection([json.dumps({"message": self.message})])
+        ws._ws = conn
         with warnings.catch_warnings():
             # asyncio.iscoroutinefunction is deprecated since Python 3.14.
             warnings.simplefilter("error", DeprecationWarning)
             await ws.listen(handler)
-        self.assertTrue(ws._ws.closed)
+        self.assertTrue(conn.closed)
+        self.assertIsNone(ws._ws)
 
     async def test_listen_awaits_async_handler(self):
         received = []
@@ -78,3 +90,35 @@ class TestAsyncWebSocketListen(unittest.IsolatedAsyncioTestCase):
         await self._listen(handler)
         self.assertEqual(["BTC-USD"], [m["id"] for m in received])
 
+
+class TestAsyncWebSocketReconnect(unittest.IsolatedAsyncioTestCase):
+    async def test_listen_reconnects_and_resubscribes(self):
+        subscribes = []
+
+        async def server_handler(conn):
+            subscribes.append(json.loads(await conn.recv()))
+            if len(subscribes) == 1:
+                # Drop the first connection
+                await conn.close(1011)
+            else:
+                # Wait for the heartbeat to resume on the new connection
+                subscribes.append(json.loads(await conn.recv()))
+                await conn.send(json.dumps({"message": TestAsyncWebSocketListen.message}))
+                await conn.wait_closed()
+
+        received = []
+        async with serve(server_handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            ws = AsyncWebSocket(url=f"ws://127.0.0.1:{port}", verbose=False)
+            ws._subscription_interval = 0.1
+            await ws.subscribe("BTC-USD")
+            task = asyncio.create_task(ws.listen(received.append))
+            for _ in range(100):
+                if received:
+                    break
+                await asyncio.sleep(0.1)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        self.assertEqual([{"subscribe": ["BTC-USD"]}] * 3, subscribes)
+        self.assertEqual(["BTC-USD"], [m["id"] for m in received])

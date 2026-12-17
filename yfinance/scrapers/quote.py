@@ -4,12 +4,14 @@ import json
 import numbers
 import numpy as _np
 import pandas as pd
+import warnings
 
 from yfinance import utils
 from yfinance.config import YfConfig
 from yfinance.const import quote_summary_valid_modules, _BASE_URL_, _QUERY1_URL_
-from yfinance.data import YfData
+from yfinance.data import YfData, _DEFAULT_TIMEOUT
 from yfinance.exceptions import YFDataException, YFException
+from yfinance.scrapers.history import _CURRENCY_CONVERSIONS
 
 info_retired_keys_price = {"currentPrice", "dayHigh", "dayLow", "open", "previousClose", "volume", "volume24Hr"}
 info_retired_keys_price.update({"regularMarket"+s for s in ["DayHigh", "DayLow", "Open", "PreviousClose", "Price", "Volume"]})
@@ -47,6 +49,7 @@ class FastInfo:
     # Contain small subset of info[] items that can be fetched faster elsewhere.
     # Imitates a dict.
     def __init__(self, tickerBaseObject):
+        warnings.warn("'Ticker.fast_info' is deprecated, use 'Ticker.info' instead.", DeprecationWarning)
         self._tkr = tickerBaseObject
 
         self._prices_1y = None
@@ -498,7 +501,8 @@ class FastInfo:
             if self._tkr._quote._retired_info is not None and k in self._tkr._quote._retired_info:
                 self._mcap = self._tkr._quote._retired_info[k]
         else:
-            self._mcap = float(shares * self.last_price)
+            # last_price is in pence/cents for some exchanges (GBp, ZAc, ILA)
+            self._mcap = float(shares * self.last_price * _CURRENCY_CONVERSIONS.get(self.currency, 1))
         return self._mcap
 
 
@@ -509,11 +513,12 @@ class Quote:
 
         self._info = None
         self._retired_info = None
-        self._sustainability = None
         self._recommendations = None
         self._upgrades_downgrades = None
+        self._top_analysts = None
         self._calendar = None
         self._sec_filings = None
+        self._corporate_actions = None
         self._valuation_measures = {}  # keyed by freq
 
         self._already_scraped = False
@@ -530,19 +535,8 @@ class Quote:
 
     @property
     def sustainability(self) -> pd.DataFrame:
-        if self._sustainability is None:
-            result = self._fetch(modules=['esgScores'])
-            if result is None:
-                self._sustainability = pd.DataFrame()
-            else:
-                try:
-                    data = result["quoteSummary"]["result"][0]
-                except (KeyError, IndexError):
-                    if not YfConfig.debug.hide_exceptions:
-                        raise
-                    raise YFDataException(f"Failed to parse json response from Yahoo Finance: {result}")
-                self._sustainability = pd.DataFrame(data)
-        return self._sustainability
+        warnings.warn("'Ticker.sustainability' is deprecated: Yahoo no longer provides ESG data.", DeprecationWarning)
+        return pd.DataFrame()
 
     @property
     def recommendations(self) -> pd.DataFrame:
@@ -583,10 +577,71 @@ class Quote:
         return self._upgrades_downgrades
 
     @property
+    def top_analysts(self) -> pd.DataFrame:
+        if self._top_analysts is None:
+            self._top_analysts = self._fetch_top_analysts()
+        return self._top_analysts
+
+    def _fetch_top_analysts(self) -> pd.DataFrame:
+        # Same request as the "Top Analysts" table on the quote's analyst-insights page
+        items = []
+        while True:
+            params = {"symbol": self._symbol, "limit": 100, "offset": len(items),  # Yahoo caps limit at 100
+                      "order_by": "fin_score", "desc": "true", "exclude_noncurrent": "true"}
+            try:
+                result = self._data.get_raw_json(f"{_QUERY1_URL_}/v2/ratings/", params=params)
+            except HTTPError as e:
+                if not YfConfig.debug.hide_exceptions:
+                    raise
+                utils.get_yf_logger().error(str(e) + e.response.text)
+                return pd.DataFrame()
+            page = result.get("items") or []
+            items += page
+            if not page or len(items) >= result.get("total", 0):
+                break
+        if not items:
+            return pd.DataFrame()
+
+        def _score(item, key):
+            return (item.get(key) or {}).get("raw")
+
+        df = pd.DataFrame({
+            "Firm": [i.get("analyst") for i in items],
+            "Overall Score": [_score(i, "fin_score") for i in items],
+            "Direction Score": [_score(i, "dir") for i in items],
+            "Price Score": [_score(i, "pt") for i in items],
+            "Rating": [i.get("rating_current") for i in items],
+            "Price Target": [i.get("pt_current") for i in items],
+            "Date": pd.to_datetime([i.get("announcement_date") for i in items]),
+        })
+        return df.set_index("Firm")
+
+    @property
     def calendar(self) -> dict:
         if self._calendar is None:
             self._fetch_calendar()
         return self._calendar
+
+    @property
+    def corporate_actions(self) -> pd.DataFrame:
+        if self._corporate_actions is None:
+            result = self._fetch(modules=['corporateActions'])
+            try:
+                actions = [] if result is None else result["quoteSummary"]["result"][0]["corporateActions"]["corporateActions"]
+            except (KeyError, IndexError, TypeError):
+                if not YfConfig.debug.hide_exceptions:
+                    raise
+                raise YFDataException(f"Failed to parse json response from Yahoo Finance: {result}")
+            rows = [{
+                # Midnight in some exchange timezone: rounding to the nearest UTC day gives the right date for any of them
+                "Date": pd.Timestamp(a["meta"]["dateEpochMs"], unit="ms").round("D"),
+                "Type": a["meta"].get("eventType"),
+                "Amount": pd.to_numeric(a["meta"].get("amount"), errors="coerce"),
+                "Ratio": a["meta"].get("splitRatio"),  # splits only, e.g. "1:20"
+                "Description": a.get("message"),
+            } for a in actions]
+            self._corporate_actions = pd.DataFrame(rows, columns=["Date", "Type", "Amount", "Ratio", "Description"]).set_index("Date")
+        return self._corporate_actions
 
     @property
     def sec_filings(self) -> dict:
@@ -665,10 +720,10 @@ class Quote:
             return None
         return result
 
-    def _fetch_additional_info(self):
+    def _fetch_additional_info(self, timeout):
         params_dict = {"symbols": self._symbol, "formatted": "false", "lang": YfConfig.locale.lang, "region": YfConfig.locale.region}
         try:
-            result = self._data.get_raw_json(f"{_QUERY1_URL_}/v7/finance/quote?", params=params_dict)
+            result = self._data.get_raw_json(f"{_QUERY1_URL_}/v7/finance/quote?", params=params_dict, timeout=timeout)
         except HTTPError as e:
             if not YfConfig.debug.hide_exceptions:
                 raise
@@ -682,7 +737,7 @@ class Quote:
         self._already_fetched = True
         modules = ['financialData', 'quoteType', 'defaultKeyStatistics', 'assetProfile', 'summaryDetail']
         result = self._fetch(modules=modules)
-        additional_info = self._fetch_additional_info()
+        additional_info = self._fetch_additional_info(_DEFAULT_TIMEOUT)
 
         if result is None:
             result = {}
@@ -895,14 +950,20 @@ class Quote:
         try:
             self._calendar = dict()
             _events = result["quoteSummary"]["result"][0]["calendarEvents"]
+            # Yahoo encodes these dates as UTC epochs (midnight UTC for
+            # dividend/ex-dividend, 21:00 UTC for earnings). Parse them in
+            # UTC so the calendar date is independent of the server's local
+            # timezone; a naive fromtimestamp() shifts dividends a day early
+            # west of UTC and earnings a day late east of it.
             if 'dividendDate' in _events:
-                self._calendar['Dividend Date'] = datetime.datetime.fromtimestamp(_events['dividendDate']).date()
+                self._calendar['Dividend Date'] = datetime.datetime.fromtimestamp(_events['dividendDate'], tz=datetime.timezone.utc).date()
             if 'exDividendDate' in _events:
-                self._calendar['Ex-Dividend Date'] = datetime.datetime.fromtimestamp(_events['exDividendDate']).date()
+                self._calendar['Ex-Dividend Date'] = datetime.datetime.fromtimestamp(_events['exDividendDate'], tz=datetime.timezone.utc).date()
             # splits = _events.get('splitDate')  # need to check later, i will add code for this if found data
             earnings = _events.get('earnings')
             if earnings is not None:
-                self._calendar['Earnings Date'] = [datetime.datetime.fromtimestamp(d).date() for d in earnings.get('earningsDate', [])]
+                self._calendar['Earnings Date'] = [datetime.datetime.fromtimestamp(d, tz=datetime.timezone.utc).date() for d in earnings.get('earningsDate', [])]
+                self._calendar['Is Earnings Date Estimate'] = earnings.get('isEarningsDateEstimate', None)
                 self._calendar['Earnings High'] = earnings.get('earningsHigh', None)
                 self._calendar['Earnings Low'] = earnings.get('earningsLow', None)
                 self._calendar['Earnings Average'] = earnings.get('earningsAverage', None)

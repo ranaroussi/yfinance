@@ -1,6 +1,5 @@
 _QUERY1_URL_ = 'https://query1.finance.yahoo.com'
 _BASE_URL_ = 'https://query2.finance.yahoo.com'
-_ROOT_URL_ = 'https://finance.yahoo.com'
 
 _SENTINEL_ = object()
 
@@ -123,6 +122,27 @@ fundamentals_keys = {
                   "PaymentstoSuppliersforGoodsandServices", "ClassesofCashReceiptsfromOperatingActivities",
                   "OtherCashReceiptsfromOperatingActivities", "ReceiptsfromGovernmentGrants", "ReceiptsfromCustomers"]}
 
+# Yahoo is moving its financial statements to "dataIdV2" codes (what
+# finance.yahoo.com itself now requests) and returns some legacy names above
+# empty: first for some tickers (NSE e.g. INFY.NS), now for all of them.
+# Codes are the same for every ticker. EPS / average-shares codes were checked
+# against the legacy values on US tickers while both were populated;
+# EQ2CG matches reported total revenue, incl. banks (JPM 2023: 158.104B),
+# where it differs from OperatingRevenue. EQNN0 is the row finance.yahoo.com
+# shows as "Common Dividend per Share" (dividends declared per share).
+fundamentals_v2_fallback_keys = {
+    'financials': {
+        "TotalRevenue": "EQ2CG",
+        "DilutedEPS": "EQ4P8",
+        "BasicEPS": "EQBQ4",
+        "DilutedAverageShares": "EQAFC",
+        "BasicAverageShares": "EQEZO",
+        "DividendPerShare": "EQNN0",
+    },
+}
+# Legacy timescale prefix -> dataIdV2 period suffix
+fundamentals_v2_period_suffix = {"annual": "12M", "quarterly": "3M", "trailing": "TTM"}
+
 _PRICE_COLNAMES_ = ['Open', 'High', 'Low', 'Close', 'Adj Close']
 
 quote_summary_valid_modules = (
@@ -163,6 +183,7 @@ quote_summary_valid_modules = (
     "sectorTrend",
     "recommendationTrend",
     "futuresChain",
+    "corporateActions",  # announced corporate actions, e.g. upcoming dividends
 )
 
 # map last updated as of 2025.12.19
@@ -330,7 +351,8 @@ _MIC_TO_YAHOO_SUFFIX = {
     'XCBT': 'CBT', 'XCME': 'CME', 'IFUS': 'NYB', 'CECS': 'CMX', 'XNYM': 'NYM', 'XNYS': '', 'XNAS': '',  # United States
     'XBUE': 'BA',  # Argentina
     'XVIE': 'VI',  # Austria
-    'XASX': 'AX', 'XAUS': 'XA',  # Australia
+    'XASX': 'AX', 'CHIA': 'XA',  # Australia
+    'XAUS': 'XA',  # Legacy yfinance alias
     'XBRU': 'BR',  # Belgium
     'BVMF': 'SA',  # Brazil
     'CNSX': 'CN', 'NEOE': 'NE', 'XTSE': 'TO', 'XTSX': 'V',  # Canada

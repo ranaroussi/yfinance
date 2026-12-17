@@ -22,6 +22,7 @@
 from __future__ import print_function
 
 import datetime as _datetime
+import importlib.util
 import logging
 import re
 import re as _re
@@ -193,7 +194,7 @@ def get_yf_logger():
 
 
 def enable_debug_mode():
-    warnings.warn("enable_debug_mode() is replaced by: yf.config.debug.logging = True (or False to disable)", DeprecationWarning)
+    warnings.warn("enable_debug_mode() is replaced by: yf.config.debug.logging = True (or False to disable)", DeprecationWarning, stacklevel=2)
     _enable_debug_mode()
 
 def _enable_debug_mode():
@@ -452,10 +453,13 @@ def snake_case_2_camelCase(s):
 
 
 def _parse_user_dt(dt, exchange_tz=_tz.utc):
-    if isinstance(dt, int):
-        dt = _pd.Timestamp(dt, unit="s", tz=exchange_tz)
+    if isinstance(dt, (int, _np.integer)):
+        dt = _pd.Timestamp(int(dt), unit="s", tz=exchange_tz)
     else:
         # Convert str/date -> datetime, set tzinfo=exchange, get timestamp:
+        if isinstance(dt, _np.datetime64):
+            # Read like a naive datetime below, i.e. in the exchange's timezone
+            dt = _pd.Timestamp(dt)
         if isinstance(dt, str):
             dt = _datetime.datetime.strptime(str(dt), '%Y-%m-%d')
         if isinstance(dt, _datetime.date) and not isinstance(dt, _datetime.datetime):
@@ -627,6 +631,18 @@ def set_df_tz(df, interval, tz):
     return df
 
 
+def require_repair_dependencies():
+    # Price repair needs packages that only install with the 'repair' extra.
+    # Check up front, so the user is told what to install instead of
+    # hitting a bare ModuleNotFoundError part-way through a repair.
+    missing = [pkg for module, pkg in (("scipy", "scipy"), ("sklearn", "scikit-learn"))
+               if importlib.util.find_spec(module) is None]
+    if missing:
+        raise ImportError(
+            f"Price repair (repair=True) requires {' and '.join(missing)}. "
+            "Install with: pip install 'yfinance[repair]'")
+
+
 def fix_Yahoo_returning_prepost_unrequested(quotes, interval, tradingPeriods):
     # Sometimes Yahoo returns post-market data despite not requesting it.
     # Normally happens on half-day early closes.
@@ -656,12 +672,19 @@ def fix_Yahoo_returning_prepost_unrequested(quotes, interval, tradingPeriods):
     return quotes
 
 
-def _dts_in_same_interval(dt1, dt2, interval):
+def _dts_in_same_interval(dt1, dt2, interval, *, week_anchor: Optional[_datetime.date] = None):
     # Check if second date dt2 in interval starting at dt1
 
     if interval == '1d':
         last_rows_same_interval = dt1.date() == dt2.date()
     elif interval == "1wk":
+        if week_anchor is not None:
+            # The anchor is a week start in the timestamps' local calendar.
+            # Count calendar days so DST doesn't shift a weekly boundary.
+            week1 = (dt1.date() - week_anchor).days // 7
+            week2 = (dt2.date() - week_anchor).days // 7
+            return dt1 <= dt2 and week1 == week2
+
         # A holiday can move the first bar to Tuesday or later. A rolling
         # seven-day window would then include Monday from the next week.
         last_rows_same_interval = dt1 <= dt2 and dt1.isocalendar()[:2] == dt2.isocalendar()[:2]
@@ -766,6 +789,8 @@ def fix_Yahoo_returning_live_separate(quotes, interval, tz_exchange, prepost, re
                     quotes.loc[idx2, "Adj Close"] = quotes["Adj Close"].iloc[-1]
                 quotes.loc[idx2, "Volume"] += quotes["Volume"].iloc[-1]
                 quotes.loc[idx2, "Dividends"] += quotes["Dividends"].iloc[-1]
+                if "Capital Gains" in quotes.columns:
+                    quotes.loc[idx2, "Capital Gains"] += quotes["Capital Gains"].iloc[-1]
                 if ss != 1.0:
                     quotes.loc[idx2, "Stock Splits"] = ss
                 dropped_row = quotes.iloc[-1]
