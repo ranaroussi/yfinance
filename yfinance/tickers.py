@@ -23,10 +23,15 @@ from __future__ import print_function
 
 import pandas as _pd
 
-from . import Ticker, multi
+from . import Ticker, multi, utils
+from ._http import HTTPError
+from .config import YfConfig
 from .live import WebSocket
 from .data import YfData
-from .const import period_default
+from .const import _QUERY1_URL_, period_default
+
+# Yahoo accepts more, but this keeps the URL under the common 8 KB limit
+_QUOTES_PER_REQUEST = 500
 
 
 class Tickers:
@@ -124,6 +129,38 @@ class Tickers:
         Parameters are the same as get_info().
         """
         return self._get_attr('calendar', threads, progress)
+
+    @property
+    def quotes(self) -> _pd.DataFrame:
+        """
+        Returns a DataFrame of latest quotes (price, market cap, P/E, ...), one row per ticker
+        """
+        return self.get_quotes()
+
+    def get_quotes(self) -> _pd.DataFrame:
+        """
+        Returns a DataFrame indexed by ticker, with the quote fields of Ticker.info as columns.
+        A ticker unknown to Yahoo is a row of NaN. An ISIN shows as the ticker it resolved to.
+
+        One request covers up to 500 tickers, so this is much faster than get_info()
+        and less likely to be rate-limited. Not cached: each call fetches new quotes.
+        """
+        symbols = [t.ticker for t in self.tickers.values()]
+        quotes = {}
+        for i in range(0, len(symbols), _QUOTES_PER_REQUEST):
+            params = {"symbols": ",".join(symbols[i:i + _QUOTES_PER_REQUEST]), "formatted": "false",
+                      "lang": YfConfig.locale.lang, "region": YfConfig.locale.region}
+            try:
+                data = self._data.get_raw_json(f"{_QUERY1_URL_}/v7/finance/quote", params=params)
+            except HTTPError as e:
+                if not YfConfig.debug.hide_exceptions:
+                    raise
+                utils.get_yf_logger().error(f"Failed to fetch quotes: {e}")
+                continue
+            for q in data["quoteResponse"]["result"]:
+                quotes[q["symbol"]] = q
+
+        return _pd.DataFrame.from_dict(quotes, orient="index").reindex(symbols)
 
     def _get_attr(self, attr_name, threads, progress):
         results = multi._attr_impl(multi._AttrCtx(), self.tickers, attr_name,
