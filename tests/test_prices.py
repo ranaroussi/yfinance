@@ -238,6 +238,12 @@ class TestPriceHistory(unittest.TestCase):
             self.assertTrue((df30.index.dayofweek < 5).all(), f"prepost={prepost}")
             self.assertTrue(set(df30.index).issubset(set(df15.index.floor("30min"))), f"prepost={prepost}")
 
+    def test_intraday_30m_aligned_to_session_open(self):
+        # NSE opens at 09:15, so 30m bars must start at hh:15 and hh:45
+        dat = yf.Ticker("RELIANCE.NS", session=self.session)
+        df = dat.history(period="5d", interval="30m")
+        self.assertEqual(set(df.index.minute), {15, 45})
+
     def test_intraDayWithEvents(self):
         tkrs = ["BHP.AX", "IMP.JO", "BP.L", "PNL.L", "INTC"]
         test_run = False
