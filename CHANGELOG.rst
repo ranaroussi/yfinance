@@ -1,6 +1,42 @@
 Change Log
 ===========
 
+1.9.0
+-----
+Features:
+- Restore Ticker.earnings #3071 @dokson
+- Add Ticker.corporate_actions #3073 @dokson
+- calendar: add 'Is Earnings Date Estimate' #3074 @dokson
+Fixes:
+- fix(options): retry fetching expirations on missing date (#469) #2968 @dwaddle
+- Fix Market status open/close parsing on Python <3.11 and gmtoffset units #3039 @hakarrr
+- Fix fast_info.market_cap 100x too big for GBp, ZAc and ILA prices #3047 @jayhemnani9910
+- Serialize numeric screener operands as native JSON numbers #3050 @jackiectl2
+- Accept a tuple or set of symbols in Tickers #3055 @jjohnnystwsss
+- Fix DeprecationWarnings hidden from users by adding stacklevel=2 #3056 @alibakanoglu-rgb
+- Keep the JSON cookie in its own cache row #3066 @JonathaCosta10
+- Tz and ISIN caches: check for the key before storing #3067 @JonathaCosta10
+Fixes - calendar / earnings / analysis:
+- Fix calendar bounds at Unix epoch zero #3038 @jackiectl2
+- Fix calendar Dividend/Ex-Dividend/Earnings dates shifting with server timezone #3040 @hakarrr
+- Request only limit rows in get_earnings_dates() #3043 @terry9046
+- Convert insider roster Position Indirect Date to datetime #3051 @wavebyrd
+Fixes - prices:
+- Sum Capital Gains when merging Yahoo's separate live row #3035 @wavebyrd
+- Drop empty 30m bins when resampling from 15m #3053 @jjohnnystwsss
+- Accept numpy integers and numpy.datetime64 as start/end #3054 @jjohnnystwsss
+- Align 30m bars with the session open #3096 @FaustoS88
+- Start repaired ytd weekly bars on Jan 1st's weekday on pandas 3 #3080 (not merged because I duplicated in b7de9bb) @wavebyrd
+Fixes - async:
+- Make AsyncWebSocket reconnect after the connection drops #3048 @terry9046
+- Restart the AsyncWebSocket heartbeat after reconnecting #3064 @wavebyrd
+Maintenance
+- chore: remove unused cache dummies #3032 @duriantaco
+- Store cached cookie as JSON instead of pickle
+- #3030 Keep the JSON cookie in its own cache row #3066 @JonathaCosta10
+- perf(history): avoid full-range pandas freq validation on indexes with gaps (#3049) #3052 @dwaddle
+
+
 1.8.0
 -----
 Feature
