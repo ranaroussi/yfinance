@@ -1856,6 +1856,12 @@ class PriceHistory:
                     print(f"- diff_total = {diff_total:.4f}")
                     print(f"- cg_is_double_counted = {cg_is_double_counted}")
 
+        if not dcs:
+            # No distribution could be checked: it is on the first row (no previous
+            # close), or its capital gain is bigger than the dividend (so Yahoo did
+            # not add it to the dividend). Leave the data as Yahoo returned it.
+            return df.drop('Adj', axis=1)
+
         pct_double_counted = sum(dcs.values()) / len(dcs)
         if debug:
             print(f"- pct_double_counted = {pct_double_counted*100:.1f}%")

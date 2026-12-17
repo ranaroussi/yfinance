@@ -815,6 +815,36 @@ class TestPriceRepair(unittest.TestCase):
                     print(repaired_df[f2][c] - correct_df[f2][c])
                     raise
 
+    def test_repair_capital_gains_nothing_to_check(self):
+        # Capital-gains repair only checks distributions where the dividend is at
+        # least the capital gain and a previous close exists. When none qualifies,
+        # it must leave the data alone instead of dividing by zero.
+        def load(tkr):
+            fp = os.path.join(self.dp, "data", tkr + "-1d-cg-double-count.csv")
+            df = _pd.read_csv(fp, index_col="Date")
+            df.index = _pd.to_datetime(df.index, utc=True).tz_convert("America/New_York")
+            return df.sort_index()
+
+        # 1) Only distribution is on the first row, e.g. history(start=<ex-date>)
+        df_dodfx = load("DODFX")
+        cg_dt = df_dodfx.index[df_dodfx["Capital Gains"] > 0][0]
+        df_dodfx = df_dodfx.loc[cg_dt:]
+
+        # 2) Dividends not double-counted, so every capital gain is bigger than its dividend
+        df_jenyx = load("JENYX")
+        f = df_jenyx["Capital Gains"] > 0
+        df_jenyx.loc[f, "Dividends"] -= df_jenyx.loc[f, "Capital Gains"]
+        self.assertTrue((df_jenyx.loc[f, "Dividends"] < df_jenyx.loc[f, "Capital Gains"]).all())
+
+        for tkr, df in [("DODFX", df_dodfx), ("JENYX", df_jenyx)]:
+            with self.subTest(tkr=tkr):
+                ph = PriceHistory(None, tkr, "America/New_York", session=object())
+                repaired = ph._repair_capital_gains(df.copy())
+                self.assertNotIn("Adj", repaired.columns)
+                self.assertFalse(repaired["Repaired?"].any())
+                for c in ["Close", "Adj Close", "Dividends", "Capital Gains"]:
+                    _pd.testing.assert_series_equal(repaired[c], df[c])
+
     def test_repair_gbp_not_converted(self):
         tkr = "XDEV.L"
         dat = yf.Ticker(tkr, session=self.session)
