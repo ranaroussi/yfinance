@@ -14,6 +14,10 @@ Price repair needs ``scipy`` and ``scikit-learn``, which are not installed by de
 
 This can also repair currency mixups, so check ``Ticker.history_metadata['currency']`` after for true currency. Not ``Ticker.info``.
 
+For repaired ``3mo`` bars, the first month of data anchors the quarters with ``period="max"``.
+With ``period="ytd"``, quarters start in January. Other requests use the current month.
+These boundaries are independent of the system locale.
+
 Price repair
 ============
 
