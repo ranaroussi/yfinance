@@ -1,0 +1,6 @@
+﻿yfinance.Ticker.top\_analysts
+=============================
+
+.. currentmodule:: yfinance
+
+.. autoproperty:: Ticker.top_analysts

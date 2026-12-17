@@ -396,6 +396,10 @@ document.write(`
                   
   <section id="installation">
 <h1>Installation<a class="headerlink" href="#installation" title="Link to this heading">#</a></h1>
+<p>Price repair (<code class="docutils literal notranslate"><span class="pre">repair=True</span></code>) needs <code class="docutils literal notranslate"><span class="pre">scipy</span></code> and <code class="docutils literal notranslate"><span class="pre">scikit-learn</span></code>. They are not installed by default, so install the <code class="docutils literal notranslate"><span class="pre">repair</span></code> extra:</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"yfinance[repair]"</span>
+</pre></div>
+</div>
 <p>To install without <code class="docutils literal notranslate"><span class="pre">curl_cffi</span></code> for requests fallback:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/ranaroussi/yfinance/main/requirements.txt<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-vi<span class="w"> </span><span class="s1">'^curl_cffi'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span>-r<span class="w"> </span>/dev/stdin
 pip<span class="w"> </span>install<span class="w"> </span>--no-deps<span class="w"> </span>yfinance

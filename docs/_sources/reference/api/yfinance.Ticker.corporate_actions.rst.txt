@@ -1,0 +1,6 @@
+﻿yfinance.Ticker.corporate\_actions
+==================================
+
+.. currentmodule:: yfinance
+
+.. autoproperty:: Ticker.corporate_actions

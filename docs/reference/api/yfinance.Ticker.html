@@ -379,6 +379,8 @@ document.write(`
 <li class="toctree-l2"><a class="reference internal" href="yfinance.Ticker.get_earnings.html">yfinance.Ticker.get_earnings</a></li>
 <li class="toctree-l2"><a class="reference internal" href="yfinance.Ticker.earnings.html">yfinance.Ticker.earnings</a></li>
 <li class="toctree-l2"><a class="reference internal" href="yfinance.Ticker.calendar.html">yfinance.Ticker.calendar</a></li>
+<li class="toctree-l2"><a class="reference internal" href="yfinance.Ticker.get_corporate_actions.html">yfinance.Ticker.get_corporate_actions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="yfinance.Ticker.corporate_actions.html">yfinance.Ticker.corporate_actions</a></li>
 <li class="toctree-l2"><a class="reference internal" href="yfinance.Ticker.get_earnings_dates.html">yfinance.Ticker.get_earnings_dates</a></li>
 <li class="toctree-l2"><a class="reference internal" href="yfinance.Ticker.earnings_dates.html">yfinance.Ticker.earnings_dates</a></li>
 <li class="toctree-l2"><a class="reference internal" href="yfinance.Ticker.get_sec_filings.html">yfinance.Ticker.get_sec_filings</a></li>
@@ -392,6 +394,8 @@ document.write(`
 <li class="toctree-l2"><a class="reference internal" href="yfinance.Ticker.recommendations_summary.html">yfinance.Ticker.recommendations_summary</a></li>
 <li class="toctree-l2"><a class="reference internal" href="yfinance.Ticker.get_upgrades_downgrades.html">yfinance.Ticker.get_upgrades_downgrades</a></li>
 <li class="toctree-l2"><a class="reference internal" href="yfinance.Ticker.upgrades_downgrades.html">yfinance.Ticker.upgrades_downgrades</a></li>
+<li class="toctree-l2"><a class="reference internal" href="yfinance.Ticker.get_top_analysts.html">yfinance.Ticker.get_top_analysts</a></li>
+<li class="toctree-l2"><a class="reference internal" href="yfinance.Ticker.top_analysts.html">yfinance.Ticker.top_analysts</a></li>
 <li class="toctree-l2"><a class="reference internal" href="yfinance.Ticker.get_sustainability.html">yfinance.Ticker.get_sustainability</a></li>
 <li class="toctree-l2"><a class="reference internal" href="yfinance.Ticker.sustainability.html">yfinance.Ticker.sustainability</a></li>
 <li class="toctree-l2"><a class="reference internal" href="yfinance.Ticker.get_analyst_price_targets.html">yfinance.Ticker.get_analyst_price_targets</a></li>
@@ -577,6 +581,11 @@ or a tuple of (symbol, MIC) e.g. (‘OR’,’XPAR’)
 <dl class="py attribute">
 <dt class="sig sig-object py">
 <span class="sig-name descname"><span class="pre">cashflow</span></span></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py">
+<span class="sig-name descname"><span class="pre">corporate_actions</span></span></dt>
 <dd></dd></dl>
 
 <dl class="py attribute">
@@ -776,6 +785,11 @@ or a tuple of (symbol, MIC) e.g. (‘OR’,’XPAR’)
 
 <dl class="py attribute">
 <dt class="sig sig-object py">
+<span class="sig-name descname"><span class="pre">top_analysts</span></span></dt>
+<dd></dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py">
 <span class="sig-name descname"><span class="pre">ttm_cash_flow</span></span></dt>
 <dd></dd></dl>
 
@@ -899,6 +913,15 @@ Default is “yearly”</p>
 
 <dl class="py method">
 <dt class="sig sig-object py">
+<span class="sig-name descname"><span class="pre">get_corporate_actions</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">as_dict</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span></dt>
+<dd><p>Returns a DataFrame with the corporate actions Yahoo shows as announced,
+e.g. an upcoming dividend or split
+Index: Date (ex-date for dividends)
+Columns: Type  Amount  Ratio  Description</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py">
 <span class="sig-name descname"><span class="pre">get_dividends</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">period</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'max'</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">Series</span></span></span></dt>
 <dd></dd></dl>
 
@@ -911,7 +934,7 @@ Default is “yearly”</p>
 <dt>as_dict: bool</dt><dd><p>Return table as Python dict
 Default is False</p>
 </dd>
-<dt>freq: str</dt><dd><p>“yearly” or “quarterly” or “trailing”
+<dt>freq: str</dt><dd><p>“yearly” or “quarterly”
 Default is “yearly”</p>
 </dd>
 </dl>
@@ -1149,6 +1172,16 @@ Columns:    numberOfAnalysts  avg  low  high  yearAgoRevenue  growth</p>
 <dt class="sig sig-object py">
 <span class="sig-name descname"><span class="pre">get_sustainability</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">as_dict</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span></dt>
 <dd></dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py">
+<span class="sig-name descname"><span class="pre">get_top_analysts</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">as_dict</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span></dt>
+<dd><p>Returns a DataFrame with the latest rating of each analyst firm, as in
+the “Top Analysts” table on Yahoo, best overall score first.
+Scores (0-100) are Yahoo’s accuracy ratings of the firm on this ticker.
+Index: Firm
+Columns: Overall Score  Direction Score  Price Score  Rating  Price Target  Date</p>
+</dd></dl>
 
 <dl class="py method">
 <dt class="sig sig-object py">

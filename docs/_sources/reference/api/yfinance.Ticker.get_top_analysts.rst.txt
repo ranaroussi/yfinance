@@ -1,0 +1,6 @@
+﻿yfinance.Ticker.get\_top\_analysts
+==================================
+
+.. currentmodule:: yfinance
+
+.. automethod:: Ticker.get_top_analysts

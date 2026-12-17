@@ -1,0 +1,6 @@
+﻿yfinance.Ticker.get\_corporate\_actions
+=======================================
+
+.. currentmodule:: yfinance
+
+.. automethod:: Ticker.get_corporate_actions

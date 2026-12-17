@@ -26,6 +26,9 @@ Financials
 
    calendar
 
+   get_corporate_actions
+   corporate_actions
+
    get_earnings_dates
    earnings_dates
 
