@@ -141,6 +141,32 @@ class _FakeTickerAttr:
         return value
 
 
+class TestTickersQuotes(unittest.TestCase):
+    @staticmethod
+    def _fake_yahoo(data, url, params=None, timeout=None):
+        # Like Yahoo: unknown symbols are left out and the order is not kept
+        symbols = [s for s in params["symbols"].split(",") if s != "BAD"]
+        return {"quoteResponse": {"result": [{"symbol": s, "marketCap": len(s)} for s in reversed(symbols)]}}
+
+    def test_one_row_per_ticker(self):
+        with patch("yfinance.data.YfData.get_raw_json", autospec=True, side_effect=self._fake_yahoo), \
+                patch("yfinance.cache.get_isin_cache") as isin_cache:
+            isin_cache.return_value.lookup.return_value = "AAPL"
+            quotes = yf.Tickers("MC.PA BAD US0378331005").quotes
+
+        self.assertEqual(quotes.index.tolist(), ["MC.PA", "BAD", "US0378331005"])
+        self.assertEqual(quotes["symbol"].tolist()[::2], ["MC.PA", "AAPL"])
+        self.assertTrue(quotes.loc["BAD"].isna().all())
+
+    def test_many_tickers_are_split_into_few_requests(self):
+        symbols = [f"T{i}" for i in range(501)]
+        with patch("yfinance.data.YfData.get_raw_json", autospec=True, side_effect=self._fake_yahoo) as get:
+            quotes = yf.Tickers(symbols).quotes
+
+        self.assertEqual(get.call_count, 2)
+        self.assertEqual(quotes["symbol"].tolist(), symbols)
+
+
 class TestTickersAttributes(unittest.TestCase):
     def test_accepts_tuple_and_set(self):
         # Like yf.download, accept any list, set or tuple of symbols
