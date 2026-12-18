@@ -2921,11 +2921,11 @@ class PriceHistory:
                 # df2_div_d = df2.loc[str(div_d-td1):str(div_d)]
                 df2_div_d = df2.loc[str(div_d-7*td1):str(div_d)]
                 if len(df2_div_d) == 1:
-                    print("# df2:") ; print(df2)
-                    print(f"# div_idx = {div_idx}")
-                    print(f"# div dt = {div_dt}")
-                    print("# df2_div_d:") ; print(df2_div_d)
-                    print(f"# df2 date range: {df2.index[0]} -> {df2.index[-1]}")
+                    logger.debug(f"df2:\n{df2}")
+                    logger.debug(f"div_idx = {div_idx}")
+                    logger.debug(f"div dt = {div_dt}")
+                    logger.debug(f"df2_div_d:\n{df2_div_d}")
+                    logger.debug(f"df2 date range: {df2.index[0]} -> {df2.index[-1]}")
                     raise Exception('Only 1d of prices - how to apply div-adjust?')
                 div_correct = df2_div_d['Dividends'].iloc[-1]
                 df2_intraday.loc[div_dt, 'Dividends'] = div_correct
