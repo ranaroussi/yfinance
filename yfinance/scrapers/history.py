@@ -238,6 +238,9 @@ class PriceHistory:
             warnings.warn("'raise_errors' deprecated, do: yf.config.debug.hide_exceptions = False", DeprecationWarning, stacklevel=5)
 
         interval_user = interval
+        # Returned when the fetch fails, with the columns a successful fetch would have
+        empty_kwargs = {'auto_adjust': auto_adjust, 'back_adjust': back_adjust, 'actions': actions,
+                        'repair': repair, 'intraday': interval_user[-1] in ('m', 'h')}
         if period == period_default:
             period_user = None
             if start or end:
@@ -268,7 +271,7 @@ class PriceHistory:
                         raise _exception
                     else:
                         logger.error(err_msg)
-                    return utils.empty_df()
+                    return utils.empty_df(**empty_kwargs)
                 if period == 'ytd':
                     start = _datetime.date(pd.Timestamp.now('UTC').tz_convert(tz).year, 1, 1)
                 else:
@@ -293,7 +296,7 @@ class PriceHistory:
                     raise _exception
                 else:
                     logger.error(err_msg)
-                return utils.empty_df()
+                return utils.empty_df(**empty_kwargs)
 
         if start:
             start_dt = utils._parse_user_dt(start, tz)
@@ -475,7 +478,7 @@ class PriceHistory:
                 self._splits = pd.Series()
             if self._capital_gains is None:
                 self._capital_gains = pd.Series()
-            return utils.empty_df()
+            return utils.empty_df(**empty_kwargs)
 
         # Select useful info from metadata
         quote_type = self._history_metadata["instrumentType"]
@@ -915,8 +918,9 @@ class PriceHistory:
             resample_map['Adj Close'] = resample_map['Close']
         if 'Capital Gains' in df.columns:
             resample_map['Capital Gains'] = 'sum'
-        # Event columns are absent if history() called with actions=False
-        resample_map = {k: v for k, v in resample_map.items() if k in df.columns}
+        # Event columns are absent if history() called with actions=False.
+        # Follow df's column order, so resampled bars keep the usual order.
+        resample_map = {k: resample_map[k] for k in df.columns if k in resample_map}
         if 'Stock Splits' in df.columns:
             df.loc[df['Stock Splits']==0.0, 'Stock Splits'] = 1.0
         if ytd_week_tz is not None:
