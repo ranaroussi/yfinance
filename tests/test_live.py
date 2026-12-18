@@ -122,3 +122,45 @@ class TestAsyncWebSocketReconnect(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([{"subscribe": ["BTC-USD"]}] * 3, subscribes)
         self.assertEqual(["BTC-USD"], [m["id"] for m in received])
+
+
+class _FailingAsyncConnection(_FakeAsyncConnection):
+    async def __aiter__(self):
+        raise RuntimeError("boom")
+        yield  # pragma: no cover - makes this an async generator
+
+
+def test_decode_message_error_is_printed_formatted(capsys):
+    BaseWebSocket(verbose=True)._decode_message("invalid_base64_string")
+
+    out = capsys.readouterr().out
+    assert "Failed to decode message: " in out
+    assert "%s" not in out
+
+
+@patch("yfinance.live.sync_connect")
+def test_sync_listen_error_is_printed_formatted(connect, capsys):
+    connect.return_value.recv.side_effect = RuntimeError("boom")
+    WebSocket(verbose=True).listen(Mock())
+
+    out = capsys.readouterr().out
+    assert "Error while listening to messages: boom\n" in out
+    assert "%s" not in out
+
+
+def test_async_listen_error_is_printed_formatted(capsys):
+    async def run():
+        ws = AsyncWebSocket(verbose=True)
+        ws._ws = _FailingAsyncConnection([])
+        # Stop listen() at the reconnect backoff instead of waiting 3 seconds
+        with patch("yfinance.live.asyncio.sleep", side_effect=asyncio.CancelledError):
+            try:
+                await ws.listen(Mock())
+            except asyncio.CancelledError:
+                pass
+
+    asyncio.run(run())
+
+    out = capsys.readouterr().out
+    assert "Error while listening to messages: boom\n" in out
+    assert "%s" not in out
