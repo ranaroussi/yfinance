@@ -33,7 +33,7 @@ class BaseWebSocket:
                 raise
             self.logger.error("Failed to decode message: %s", e, exc_info=True)
             if self.verbose:
-                print("Failed to decode message: %s", e)
+                print(f"Failed to decode message: {e}")
             return {
                 'error': str(e),
                 'raw_base64': base64_message
@@ -195,7 +195,7 @@ class AsyncWebSocket(BaseWebSocket):
                     raise
                 self.logger.error("Error while listening to messages: %s", e, exc_info=True)
                 if self.verbose:
-                    print("Error while listening to messages: %s", e)
+                    print(f"Error while listening to messages: {e}")
 
             # Attempt to reconnect if connection drops, or if server closed
             # it normally ('async for' then ends without an error)
@@ -342,7 +342,7 @@ class WebSocket(BaseWebSocket):
                     raise
                 self.logger.error("Error while listening to messages: %s", e, exc_info=True)
                 if self.verbose:
-                    print("Error while listening to messages: %s", e)
+                    print(f"Error while listening to messages: {e}")
                 break
 
     def close(self):
