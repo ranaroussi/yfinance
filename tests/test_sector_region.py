@@ -1,4 +1,5 @@
 import unittest
+import pytest
 
 from tests.context import yfinance as yf
 
@@ -13,6 +14,7 @@ class TestSectorRegion(unittest.TestCase):
             s = yf.Sector("technology", region=raw)
             self.assertEqual(s._region, expected)
 
+    @pytest.mark.network
     def test_us_and_gb_top_companies_differ(self):
         us = yf.Sector("technology").top_companies
         gb = yf.Sector("technology", region="GB").top_companies
