@@ -25,16 +25,15 @@ import json as _json
 from typing import Optional, Union
 from urllib.parse import quote as urlencode
 
-import numpy as np
 import pandas as pd
 from ._http import requests, new_session
 
 
 from . import utils, cache
-from .const import _MIC_TO_YAHOO_SUFFIX, _SENTINEL_
-from .data import YfData
+from .const import _BASE_URL_, _MIC_TO_YAHOO_SUFFIX, _SENTINEL_
+from .data import YfData, _decode_json
 from .config import YfConfig
-from .exceptions import YFDataException, YFEarningsDateMissing, YFRateLimitError
+from .exceptions import YFRateLimitError
 from .live import WebSocket
 from .scrapers.analysis import Analysis
 from .scrapers.fundamentals import Fundamentals
@@ -42,8 +41,6 @@ from .scrapers.holders import Holders
 from .scrapers.quote import Quote, FastInfo
 from .scrapers.history import PriceHistory
 from .scrapers.funds import FundsData
-
-from .const import _BASE_URL_, _QUERY1_URL_
 
 from io import StringIO
 from bs4 import BeautifulSoup
@@ -78,6 +75,23 @@ fragment Tickers on Finance { stockTickers { symbol } }
 
 _tz_info_fetch_ctr = 0
 
+
+def _format_table(data: pd.DataFrame, as_dict: bool) -> Union[dict, pd.DataFrame]:
+    return data.to_dict() if as_dict else data
+
+
+def _format_optional_table(data: Optional[pd.DataFrame], as_dict: bool):
+    return None if data is None else _format_table(data, as_dict)
+
+
+def _format_statement(data, as_dict, pretty, acronyms=("PPE",)):
+    if pretty:
+        # Keep the original row labels on the cached statement.
+        data = data.copy()
+        data.index = utils.camel2title(data.index, acronyms=acronyms)
+    return _format_table(data, as_dict)
+
+
 class TickerBase:
     def __init__(self, ticker, session=None):
         """
@@ -96,7 +110,6 @@ class TickerBase:
             if len(ticker) != 2:
                 raise ValueError("Ticker tuple must be (symbol, mic_code)")
             base_symbol, mic_code = ticker
-            # ticker = yahoo_ticker(base_symbol, mic_code)
             if mic_code.startswith('.'):
                 mic_code = mic_code[1:]
             if mic_code.upper() not in _MIC_TO_YAHOO_SUFFIX:
@@ -113,12 +126,7 @@ class TickerBase:
 
         self._isin = None
         self._news = {}
-        self._shares = None
-
         self._earnings_dates = {}
-
-        self._earnings = None
-        self._financials = None
 
         # raise an error if user tries to give empty ticker
         if self.ticker == "":
@@ -138,7 +146,6 @@ class TickerBase:
             if self.ticker:
                 c.store(isin, self.ticker)
 
-        # self._price_history = PriceHistory(self._data, self.ticker)
         self._price_history = None  # lazy-load
         self._analysis = Analysis(self._data, self.ticker)
         self._holders = Holders(self._data, self.ticker)
@@ -148,7 +155,6 @@ class TickerBase:
 
         self._fast_info = None
 
-        self._message_handler = None
         self.ws = None
 
     @utils.log_indent_decorator
@@ -187,7 +193,7 @@ class TickerBase:
                     quote = self._quote._fetch_additional_info(timeout) or {}
                     results = quote.get('quoteResponse', {}).get('result') or [{}]
                     tz = results[0].get('exchangeTimezoneName')
-            if utils.is_valid_timezone(tz):
+            if tz is not None and utils.is_valid_timezone(tz):
                 c.store(self.ticker, tz)
             else:
                 tz = None
@@ -239,10 +245,7 @@ class TickerBase:
         Returns a DataFrame with the recommendations
         Columns: period  strongBuy  buy  hold  sell  strongSell
         """
-        data = self._quote.recommendations
-        if as_dict:
-            return data.to_dict()
-        return data
+        return _format_table(self._quote.recommendations, as_dict)
 
     def get_recommendations_summary(self, as_dict=False):
         return self.get_recommendations(as_dict=as_dict)
@@ -253,10 +256,7 @@ class TickerBase:
         Index: date of grade
         Columns: firm toGrade fromGrade action
         """
-        data = self._quote.upgrades_downgrades
-        if as_dict:
-            return data.to_dict()
-        return data
+        return _format_table(self._quote.upgrades_downgrades, as_dict)
 
     def get_top_analysts(self, as_dict=False):
         """
@@ -266,10 +266,7 @@ class TickerBase:
         Index: Firm
         Columns: Overall Score  Direction Score  Price Score  Rating  Price Target  Date
         """
-        data = self._quote.top_analysts
-        if as_dict:
-            return data.to_dict()
-        return data
+        return _format_table(self._quote.top_analysts, as_dict)
 
     def get_calendar(self) -> dict:
         return self._quote.calendar
@@ -281,58 +278,31 @@ class TickerBase:
         Index: Date (ex-date for dividends)
         Columns: Type  Amount  Ratio  Description
         """
-        data = self._quote.corporate_actions
-        if as_dict:
-            return data.to_dict()
-        return data
+        return _format_table(self._quote.corporate_actions, as_dict)
 
     def get_sec_filings(self) -> dict:
         return self._quote.sec_filings
 
     def get_major_holders(self, as_dict=False):
-        data = self._holders.major
-        if as_dict:
-            return data.to_dict()
-        return data
+        return _format_table(self._holders.major, as_dict)
 
     def get_institutional_holders(self, as_dict=False):
-        data = self._holders.institutional
-        if data is not None:
-            if as_dict:
-                return data.to_dict()
-            return data
+        return _format_optional_table(self._holders.institutional, as_dict)
 
     def get_mutualfund_holders(self, as_dict=False):
-        data = self._holders.mutualfund
-        if data is not None:
-            if as_dict:
-                return data.to_dict()
-            return data
+        return _format_optional_table(self._holders.mutualfund, as_dict)
 
     def get_insider_purchases(self, as_dict=False):
-        data = self._holders.insider_purchases
-        if data is not None:
-            if as_dict:
-                return data.to_dict()
-            return data
+        return _format_optional_table(self._holders.insider_purchases, as_dict)
 
     def get_insider_transactions(self, as_dict=False):
-        data = self._holders.insider_transactions
-        if data is not None:
-            if as_dict:
-                return data.to_dict()
-            return data
+        return _format_optional_table(self._holders.insider_transactions, as_dict)
 
     def get_insider_roster_holders(self, as_dict=False):
-        data = self._holders.insider_roster
-        if data is not None:
-            if as_dict:
-                return data.to_dict()
-            return data
+        return _format_optional_table(self._holders.insider_roster, as_dict)
 
     def get_info(self) -> dict:
-        data = self._quote.info
-        return data
+        return self._quote.info
 
     def get_fast_info(self):
         if self._fast_info is None:
@@ -361,17 +331,13 @@ class TickerBase:
         return self._quote.get_valuation_measures(freq, periods)
 
     def get_sustainability(self, as_dict=False):
-        data = self._quote.sustainability
-        if as_dict:
-            return data.to_dict()
-        return data
+        return _format_table(self._quote.sustainability, as_dict)
 
     def get_analyst_price_targets(self) -> dict:
         """
         Keys:   current  low  high  mean  median
         """
-        data = self._analysis.analyst_price_targets
-        return data
+        return self._analysis.analyst_price_targets
 
     def get_earnings_estimate(self, as_dict=False, methodology=None):
         """
@@ -384,16 +350,14 @@ class TickerBase:
                 Default None = Yahoo's default for the ticker,
                 reported in column 'methodology'.
         """
-        data = self._analysis.get_earnings_estimate(methodology)
-        return data.to_dict() if as_dict else data
+        return _format_table(self._analysis.get_earnings_estimate(methodology), as_dict)
 
     def get_revenue_estimate(self, as_dict=False):
         """
         Index:      0q  +1q  0y  +1y
         Columns:    numberOfAnalysts  avg  low  high  yearAgoRevenue  growth
         """
-        data = self._analysis.revenue_estimate
-        return data.to_dict() if as_dict else data
+        return _format_table(self._analysis.revenue_estimate, as_dict)
 
     def get_earnings_history(self, as_dict=False, methodology=None):
         """
@@ -406,8 +370,7 @@ class TickerBase:
                 Default None = Yahoo's default for the ticker,
                 reported in column 'methodology'.
         """
-        data = self._analysis.get_earnings_history(methodology)
-        return data.to_dict() if as_dict else data
+        return _format_table(self._analysis.get_earnings_history(methodology), as_dict)
 
     def get_eps_trend(self, as_dict=False, methodology=None):
         """
@@ -421,8 +384,7 @@ class TickerBase:
                 reported in column 'methodology'.
         """
 
-        data = self._analysis.get_eps_trend(methodology)
-        return data.to_dict() if as_dict else data
+        return _format_table(self._analysis.get_eps_trend(methodology), as_dict)
 
     def get_eps_revisions(self, as_dict=False, methodology=None):
         """
@@ -436,8 +398,7 @@ class TickerBase:
                 reported in column 'methodology'.
         """
 
-        data = self._analysis.get_eps_revisions(methodology)
-        return data.to_dict() if as_dict else data
+        return _format_table(self._analysis.get_eps_revisions(methodology), as_dict)
 
     def get_growth_estimates(self, as_dict=False):
         """
@@ -445,8 +406,7 @@ class TickerBase:
         Columns:    stock  industry  sector  index
         """
 
-        data = self._analysis.growth_estimates
-        return data.to_dict() if as_dict else data
+        return _format_table(self._analysis.growth_estimates, as_dict)
 
     def get_earnings(self, as_dict=False, freq="yearly"):
         """
@@ -482,13 +442,7 @@ class TickerBase:
         """
 
         data = self._fundamentals.financials.get_income_time_series(freq=freq)
-
-        if pretty:
-            data = data.copy()
-            data.index = utils.camel2title(data.index, sep=' ', acronyms=["EBIT", "EBITDA", "EPS", "NI"])
-        if as_dict:
-            return data.to_dict()
-        return data
+        return _format_statement(data, as_dict, pretty, ("EBIT", "EBITDA", "EPS", "NI"))
 
     def get_incomestmt(self, as_dict=False, pretty=False, freq="yearly"):
         return self.get_income_stmt(as_dict, pretty, freq)
@@ -510,15 +464,8 @@ class TickerBase:
                 Default is "yearly"
         """
 
-
         data = self._fundamentals.financials.get_balance_sheet_time_series(freq=freq)
-
-        if pretty:
-            data = data.copy()
-            data.index = utils.camel2title(data.index, sep=' ', acronyms=["PPE"])
-        if as_dict:
-            return data.to_dict()
-        return data
+        return _format_statement(data, as_dict, pretty)
 
     def get_balancesheet(self, as_dict=False, pretty=False, freq="yearly"):
         return self.get_balance_sheet(as_dict, pretty, freq)
@@ -537,15 +484,8 @@ class TickerBase:
                 Default is "yearly"
         """
 
-
         data = self._fundamentals.financials.get_cash_flow_time_series(freq=freq)
-
-        if pretty:
-            data = data.copy()
-            data.index = utils.camel2title(data.index, sep=' ', acronyms=["PPE"])
-        if as_dict:
-            return data.to_dict()
-        return data
+        return _format_statement(data, as_dict, pretty)
 
     def get_cashflow(self, as_dict=False, pretty=False, freq="yearly"):
         return self.get_cash_flow(as_dict, pretty, freq)
@@ -563,10 +503,7 @@ class TickerBase:
         return self._lazy_load_price_history().get_actions(period=period)
 
     def get_shares(self, as_dict=False) -> Union[pd.DataFrame, dict]:
-        data = self._fundamentals.shares
-        if as_dict:
-            return data.to_dict()
-        return data
+        return _format_table(self._fundamentals.shares, as_dict)
 
     @utils.log_indent_decorator
     def get_shares_full(self, start=None, end=None):
@@ -575,13 +512,12 @@ class TickerBase:
 
         # Process dates
         tz = self._get_ticker_tz(timeout=10)
-        dt_now = pd.Timestamp.now('UTC').tz_convert(tz)
         if start is not None:
             start = utils._parse_user_dt(start, tz)
         if end is not None:
             end = utils._parse_user_dt(end, tz)
-        if end is None:
-            end = dt_now
+        else:
+            end = pd.Timestamp.now('UTC').tz_convert(tz)
         if start is None:
             start = end - pd.Timedelta(days=548)  # 18 months
         if start >= end:
@@ -591,7 +527,7 @@ class TickerBase:
         end = end.ceil("D")
 
         # Fetch
-        ts_url_base = f"https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{self.ticker}?symbol={self.ticker}"
+        ts_url_base = f"{_BASE_URL_}/ws/fundamentals-timeseries/v1/finance/timeseries/{self.ticker}?symbol={self.ticker}"
         shares_url = f"{ts_url_base}&period1={int(start.timestamp())}&period2={int(end.timestamp())}"
         try:
             json_data = self._data.cache_get(url=shares_url)
@@ -637,25 +573,19 @@ class TickerBase:
             self._isin = '-'
             return self._isin
 
-        q = ticker
-
-        if self._quote.info is None:
+        info = self._quote.info
+        if info is None:
             # Don't print error message cause self._quote.info will print one
             return None
-        if "shortName" in self._quote.info:
-            q = self._quote.info['shortName']
+        q = info.get("shortName", ticker)
 
         url = f'https://markets.businessinsider.com/ajax/SearchController_Suggest?max_results=25&query={urlencode(q)}'
         data = self._data.cache_get(url=url).text
 
         search_str = f'"{ticker}|'
         if search_str not in data:
-            if q.lower() in data.lower():
-                search_str = '"|'
-                if search_str not in data:
-                    self._isin = '-'
-                    return self._isin
-            else:
+            search_str = '"|'
+            if q.lower() not in data.lower() or search_str not in data:
                 self._isin = '-'
                 return self._isin
 
@@ -734,16 +664,10 @@ class TickerBase:
                 "query": _NEWS_GRAPHQL_QUERY_,
                 "variables": {**variables, "mlRecsFirst": count - len(news), "after": after},
             }
-            data = self._data.post(_NEWS_GRAPHQL_URL_, body=body, headers=headers)
-            if data is None or "Will be right back" in data.text:
-                raise YFDataException("*** YAHOO! FINANCE IS CURRENTLY DOWN! ***")
-            try:
-                data = data.json()
-            except _json.JSONDecodeError:
-                if not YfConfig.debug.hide_exceptions:
-                    raise
-                logger.error(f"{self.ticker}: Failed to retrieve the news and received faulty response instead.")
-                data = {}
+            response = self._data.post(_NEWS_GRAPHQL_URL_, body=body, headers=headers)
+            data = _decode_json(response, logger,
+                                f"{self.ticker}: Failed to retrieve the news and received faulty response instead.",
+                                default={})
 
             stream = ((data.get("data") or {}).get("lightyearList") or {}).get("main") or {}
             edges = stream.get("edges") or []
@@ -820,6 +744,8 @@ class TickerBase:
     def get_earnings_dates(self, limit = 12, offset = 0) -> Optional[pd.DataFrame]:
         if limit > 100:
             raise ValueError("Yahoo caps limit at 100")
+        if not limit > 0:
+            raise ValueError("Please use limit <= 100")
 
         if (limit, offset) in self._earnings_dates:
             return self._earnings_dates[(limit, offset)]
@@ -857,40 +783,13 @@ class TickerBase:
             2013-10-31         0.51         0.54        6.86
             2013-08-01         0.46          0.5        7.86
         """
-        #####################################################
-        # Define Constants
-        #####################################################
-        if limit > 0 and limit <= 100:
-            size = limit
-        else:
-            raise ValueError("Please use limit <= 100")
-    
-        # Define the URL
-        url = "https://finance.yahoo.com/calendar/earnings?symbol={}&offset={}&size={}".format(
-            self.ticker, offset, size
-        )
-        #####################################################
-        # Get data
-        #####################################################
+        url = f"https://finance.yahoo.com/calendar/earnings?symbol={self.ticker}&offset={offset}&size={limit}"
         response = self._data.cache_get(url)
-    
-        #####################################################
-        # Response -> pd.DataFrame
-        #####################################################
-        # Parse the HTML content using BeautifulSoup
         soup = BeautifulSoup(response.text, "html.parser")
         # This page should have only one <table>
         table = soup.find("table")
-        # If the table is found
         if table:
-            # Get the HTML string of the table
-            table_html = str(table)
-    
-            # Wrap the HTML string in a StringIO object
-            html_stringio = StringIO(table_html)
-    
-            # Pass the StringIO object to pd.read_html()
-            df = pd.read_html(html_stringio, na_values=['-'])[0]
+            df = pd.read_html(StringIO(str(table)), na_values=['-'])[0]
     
             # Drop redundant columns
             df = df.drop(["Symbol", "Company"], axis=1)
@@ -919,76 +818,6 @@ class TickerBase:
             return None
         return df
 
-    @utils.log_indent_decorator
-    def _get_earnings_dates_using_screener(self, limit=12) -> Optional[pd.DataFrame]:
-        """
-        Get earning dates (future and historic)
-
-        In Summer 2025, Yahoo stopped updating the data at this endpoint.
-        So reverting to scraping HTML.
-        
-        Args:
-            limit (int): max amount of upcoming and recent earnings dates to return.
-                Default value 12 should return next 4 quarters and last 8 quarters.
-                Increase if more history is needed.
-        Returns:
-            pd.DataFrame
-        """
-        logger = utils.get_yf_logger()
-
-        # Fetch data
-        url = f"{_QUERY1_URL_}/v1/finance/visualization"
-        params = {"lang": YfConfig.locale.lang, "region": YfConfig.locale.region}
-        body = {
-            "size": limit,
-            "query": { "operator": "eq", "operands": ["ticker", self.ticker] },
-            "sortField": "startdatetime",
-            "sortType": "DESC",
-            "entityIdType": "earnings",
-            "includeFields": ["startdatetime", "timeZoneShortName", "epsestimate", "epsactual", "epssurprisepct", "eventtype"]
-        }
-        response = self._data.post(url, params=params, body=body)
-        json_data = response.json()
-
-        # Extract data
-        columns = [row['label'] for row in json_data['finance']['result'][0]['documents'][0]['columns']]
-        rows = json_data['finance']['result'][0]['documents'][0]['rows']
-        df = pd.DataFrame(rows, columns=columns)
-
-        if df.empty:
-            _exception = YFEarningsDateMissing(self.ticker)
-            err_msg = str(_exception)
-            logger.error(f'{self.ticker}: {err_msg}')
-            return None
-
-        # Convert eventtype
-        # - 1 = earnings call (manually confirmed)
-        # - 2 = earnings report
-        # - 11 = stockholders meeting (manually confirmed)
-        df['Event Type'] = df['Event Type'].replace('^1$', 'Call', regex=True)
-        df['Event Type'] = df['Event Type'].replace('^2$', 'Earnings', regex=True)
-        df['Event Type'] = df['Event Type'].replace('^11$', 'Meeting', regex=True)
-
-        # Calculate earnings date
-        df['Earnings Date'] = pd.to_datetime(df['Event Start Date'])
-        tz = self._get_ticker_tz(timeout=30)
-        if df['Earnings Date'].dt.tz is None:
-            df['Earnings Date'] = df['Earnings Date'].dt.tz_localize(tz)
-        else:
-            df['Earnings Date'] = df['Earnings Date'].dt.tz_convert(tz)
-
-        # Convert types
-        columns_to_update = ['Surprise (%)', 'EPS Estimate', 'Reported EPS']
-        df[columns_to_update] = df[columns_to_update].astype('float64').replace(0.0, np.nan)
-
-        # Format the dataframe
-        df = df.drop(['Event Start Date', 'Timezone short name'], axis=1)
-        df = df.set_index('Earnings Date')
-        df = df.rename(columns={'Surprise (%)': 'Surprise(%)'})  # Compatibility
-
-        self._earnings_dates[limit] = df
-        return df
-
     def get_history_metadata(self, repair=_SENTINEL_) -> dict:
         """
         repair default value depends on whether user requested price repair
@@ -1004,8 +833,6 @@ class TickerBase:
         return self._funds_data
 
     def live(self, message_handler=None, verbose=True):
-        self._message_handler = message_handler
-
         self.ws = WebSocket(verbose=verbose)
         self.ws.subscribe(self.ticker)
-        self.ws.listen(self._message_handler)
+        self.ws.listen(message_handler)

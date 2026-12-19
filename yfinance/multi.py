@@ -34,7 +34,6 @@ from ._http import new_session
 
 from . import Ticker, utils
 from .data import YfData
-from .config import YfConfig
 from .const import period_default
 from .exceptions import YFRateLimitError
 
@@ -43,31 +42,69 @@ from .exceptions import YFRateLimitError
 _ATTR_MAX_THREADS = 4
 
 
-class _DownloadCtx:
-    """Per-call scratch state for download(). Concurrent calls each get
-    their own instance, so no shared mutation between threads."""
-    __slots__ = ('dfs', 'errors', 'tracebacks', 'isins', 'progress_bar', 'lock')
+class _MultiCtx:
+    """Scratch state shared by workers of one call, never across calls."""
+    __slots__ = ('errors', 'tracebacks', 'lock')
 
     def __init__(self):
+        self.errors = {}
+        self.tracebacks = {}
+        self.lock = threading.Lock()
+
+    def record_exception(self, symbol, error):
+        self.errors[symbol] = repr(error)
+        self.tracebacks[symbol] = traceback.format_exc()
+
+
+class _DownloadCtx(_MultiCtx):
+    __slots__ = ('dfs',)
+
+    def __init__(self):
+        super().__init__()
         self.dfs = {}
-        self.errors = {}
-        self.tracebacks = {}
-        self.isins = {}
-        self.progress_bar = None
-        self.lock = threading.Lock()
 
 
-class _AttrCtx:
-    """Per-call scratch state for _attr_impl(). Same role as _DownloadCtx."""
-    __slots__ = ('results', 'errors', 'tracebacks', 'rate_limited', 'progress_bar', 'lock')
+class _AttrCtx(_MultiCtx):
+    __slots__ = ('results', 'rate_limited')
 
     def __init__(self):
+        super().__init__()
         self.results = {}
-        self.errors = {}
-        self.tracebacks = {}
         self.rate_limited = False
-        self.progress_bar = None
-        self.lock = threading.Lock()
+
+
+def _parse_tickers(tickers):
+    if isinstance(tickers, (list, set, tuple)):
+        return tickers
+    return tickers.replace(',', ' ').split()
+
+
+def _run_workers(symbols, fetch, threads, progress, logger, *, skip_first_progress=False):
+    if logger.isEnabledFor(logging.DEBUG):
+        if threads:
+            # Multi-threaded log messages would interleave; serialize.
+            logger.debug('Disabling multithreading because DEBUG logging enabled')
+            threads = False
+        progress = False
+
+    bar = utils.ProgressBar(len(symbols), 'completed') if progress else None
+    if threads:
+        # A pool per call keeps the cap independent of concurrent calls.
+        with ThreadPoolExecutor(max_workers=threads) as executor:
+            futures = [executor.submit(fetch, symbol) for symbol in symbols]
+            for i, future in enumerate(as_completed(futures)):
+                future.result()
+                if bar and (i or not skip_first_progress):
+                    bar.animate()
+    else:
+        for symbol in symbols:
+            fetch(symbol)
+            if bar:
+                bar.animate()
+
+    if bar:
+        bar.completed()
+
 
 @utils.log_indent_decorator
 def download(tickers, start=None, end=None, actions=False, threads=True,
@@ -137,7 +174,6 @@ def download(tickers, start=None, end=None, actions=False, threads=True,
         utils.require_repair_dependencies()
 
     return _download_impl(
-        _DownloadCtx(),
         tickers, start=start, end=end, actions=actions, threads=threads,
         ignore_tz=ignore_tz, group_by=group_by, auto_adjust=auto_adjust,
         back_adjust=back_adjust, repair=repair, keepna=keepna, progress=progress,
@@ -146,95 +182,44 @@ def download(tickers, start=None, end=None, actions=False, threads=True,
     )
 
 
-def _download_impl(ctx, tickers, start=None, end=None, actions=False, threads=True,
-                   ignore_tz=None, group_by='column', auto_adjust=True, back_adjust=False,
-                   repair=False, keepna=False, progress=True, period=period_default, interval="1d",
-                   prepost=False, rounding=False, timeout=10, session=None,
-                   multi_level_index=True):
+def _download_impl(tickers, *, threads, ignore_tz, group_by, progress, session,
+                   multi_level_index, **history_kwargs):
     logger = utils.get_yf_logger()
-    session = session or new_session()
-
-    YfData(session=session)
-
-    if logger.isEnabledFor(logging.DEBUG):
-        if threads:
-            # multi-threaded log messages would interleave; serialize.
-            logger.debug('Disabling multithreading because DEBUG logging enabled')
-            threads = False
-        if progress:
-            progress = False
+    YfData(session=session or new_session())
+    ctx = _DownloadCtx()
 
     if ignore_tz is None:
-        ignore_tz = interval[-1] not in ('m', 'h')
+        ignore_tz = history_kwargs['interval'][-1] not in ('m', 'h')
 
-    tickers = tickers if isinstance(
-        tickers, (list, set, tuple)) else tickers.replace(',', ' ').split()
-
-    _tickers_ = []
-    for ticker in tickers:
+    isins = {}
+    symbols = set()
+    for ticker in _parse_tickers(tickers):
         if utils.is_isin(ticker):
             isin = ticker
-            ticker = utils.get_ticker_by_isin(ticker)
-            ctx.isins[ticker] = isin
-        _tickers_.append(ticker)
+            ticker = utils.get_ticker_by_isin(isin)
+            isins[ticker] = isin
+        symbols.add(ticker.upper())
 
-    tickers = list(set([t.upper() for t in _tickers_]))
+    def fetch(symbol):
+        _download_one(ctx, symbol, **history_kwargs)
 
-    if progress:
-        ctx.progress_bar = utils.ProgressBar(len(tickers), 'completed')
-
-    if threads:
-        if threads is True:
-            # One thread per CPU core. os.cpu_count() returns None when it
-            # cannot tell, so fall back to one thread.
-            threads = min([len(tickers), os.cpu_count() or 1])
-        # A pool per call, so this call's threads are capped and not shared
-        # with concurrent calls.
-        with ThreadPoolExecutor(max_workers=threads) as executor:
-            futures = [
-                executor.submit(_download_one_threaded, ctx, ticker, period=period, interval=interval,
-                                start=start, end=end, prepost=prepost,
-                                actions=actions, auto_adjust=auto_adjust,
-                                back_adjust=back_adjust, repair=repair, keepna=keepna,
-                                progress=(progress and i > 0),
-                                rounding=rounding, timeout=timeout)
-                for i, ticker in enumerate(tickers)
-            ]
-            for future in futures:
-                future.result()
-    else:
-        for i, ticker in enumerate(tickers):
-            _download_one(ctx, ticker, period=period, interval=interval,
-                          start=start, end=end, prepost=prepost,
-                          actions=actions, auto_adjust=auto_adjust,
-                          back_adjust=back_adjust, repair=repair, keepna=keepna,
-                          rounding=rounding, timeout=timeout)
-            if progress:
-                ctx.progress_bar.animate()
-
-    if progress:
-        ctx.progress_bar.completed()
-
+    if threads is True:
+        # os.cpu_count() returns None when it cannot tell.
+        threads = min(len(symbols), os.cpu_count() or 1)
+    _run_workers(symbols, fetch, threads, progress, logger, skip_first_progress=True)
     _log_errors(logger, ctx, 'download', 'downloads')
 
-    if ignore_tz:
-        for tkr, df in ctx.dfs.items():
-            if df is not None and df.shape[0] > 0:
-                df.index = df.index.tz_localize(None)
-    ctx.dfs = reindex_dfs(ctx.dfs, ignore_tz)
-    try:
-        data = _pd.concat(ctx.dfs.values(), axis=1, sort=True,
-                          keys=ctx.dfs.keys(), names=['Ticker', 'Price'])
-    except Exception:
-        data = _pd.concat(ctx.dfs.values(), axis=1, sort=True,
-                          keys=ctx.dfs.keys(), names=['Ticker', 'Price'])
-    data = data.rename(columns=ctx.isins)
+    reindex_dfs(ctx.dfs, ignore_tz)
+    data = _pd.concat(ctx.dfs.values(), axis=1, sort=True,
+                      keys=ctx.dfs.keys(), names=['Ticker', 'Price'])
+    if isins:
+        data = data.rename(columns=isins)
 
     if group_by == 'column' and isinstance(data.columns, _pd.MultiIndex):
         data.columns = data.columns.swaplevel(0, 1)
         data = data.sort_index(level=0, axis=1)
 
-    if not multi_level_index and len(tickers) == 1:
+    if not multi_level_index and len(symbols) == 1:
         data = data.droplevel(0 if group_by == 'ticker' else 1, axis=1).rename_axis(None, axis=1)
 
     return data
@@ -253,37 +238,14 @@ def _attr_impl(ctx, tickers, attr_name, threads=True, progress=False):
     if not isinstance(getattr(Ticker, attr_name, None), property):
         raise ValueError(f"'{attr_name}' is not a Ticker attribute")
 
-    if logger.isEnabledFor(logging.DEBUG):
-        if threads:
-            # multi-threaded log messages would interleave; serialize.
-            logger.debug('Disabling multithreading because DEBUG logging enabled')
-            threads = False
-        if progress:
-            progress = False
-
-    if progress:
-        ctx.progress_bar = utils.ProgressBar(len(tickers), 'completed')
+    def fetch(symbol):
+        _attr_one(ctx, symbol, tickers[symbol], attr_name)
 
     if threads is True:
-        threads = min([len(tickers), _ATTR_MAX_THREADS])
-    if threads and threads > 1:
-        # A pool per call, so this call's threads are capped and not shared
-        # with concurrent calls.
-        with ThreadPoolExecutor(max_workers=threads) as executor:
-            futures = [executor.submit(_attr_one, ctx, sym, tkr, attr_name)
-                       for sym, tkr in tickers.items()]
-            for _ in as_completed(futures):
-                if progress:
-                    ctx.progress_bar.animate()
-    else:
-        for sym, tkr in tickers.items():
-            _attr_one(ctx, sym, tkr, attr_name)
-            if progress:
-                ctx.progress_bar.animate()
-
-    if progress:
-        ctx.progress_bar.completed()
-
+        threads = min(len(tickers), _ATTR_MAX_THREADS)
+    if threads and threads <= 1:
+        threads = False
+    _run_workers(tickers, fetch, threads, progress, logger)
     _log_errors(logger, ctx, f'{attr_name} fetch', f'{attr_name} fetches')
 
     return {sym: ctx.results[sym] for sym in tickers}
@@ -321,40 +283,27 @@ def _log_errors(logger, ctx, singular, plural):
     logger.error('\n%.f Failed %s:' % (
         len(ctx.errors), plural if len(ctx.errors) > 1 else singular))
 
-    errors = {}
-    for ticker, err in ctx.errors.items():
-        err = err.replace(f'${ticker}: ', '')
-        errors.setdefault(err, []).append(ticker)
-    for err, syms in errors.items():
-        logger.error(f'{syms}: ' + err)
+    for messages, log in ((ctx.errors, logger.error), (ctx.tracebacks, logger.debug)):
+        grouped = {}
+        for ticker, message in messages.items():
+            message = message.replace(f'${ticker}: ', '')
+            grouped.setdefault(message, []).append(ticker)
+        for message, symbols in grouped.items():
+            log(f'{symbols}: {message}')
 
-    tbs = {}
-    for ticker, tb in ctx.tracebacks.items():
-        tb = tb.replace(f'${ticker}: ', '')
-        tbs.setdefault(tb, []).append(ticker)
-    for tb, syms in tbs.items():
-        logger.debug(f'{syms}: ' + tb)
 
 def reindex_dfs(dfs, ignore_tz):
-    if ignore_tz:
-        for tkr in dfs.keys():
-            if (dfs[tkr] is not None) and (not dfs[tkr].empty):
-                dfs[tkr].index = dfs[tkr].index.tz_localize(None)
-    else:
-        # Align each df to most common timezone.
-        # Compare strings since np.unique can't handle tz objects
+    if not ignore_tz:
+        # Compare strings since np.unique can't handle tz objects.
         tzs = [str(df.index.tz) for df in dfs.values() if df is not None and not df.empty]
         if tzs:
-            # Find most common timezone
             unique_tzs, counts = _np.unique(tzs, return_counts=True)
             tz_mode = unique_tzs[counts.argmax()]
-            for tkr in dfs.keys():
-                if (dfs[tkr] is not None) and (not dfs[tkr].empty):
-                    dfs[tkr].index = dfs[tkr].index.tz_convert(tz_mode)
 
     idx = None
     for df in dfs.values():
         if df is not None and not df.empty:
+            df.index = df.index.tz_localize(None) if ignore_tz else df.index.tz_convert(tz_mode)
             idx = df.index if idx is None else idx.union(df.index)
     if idx is None:
         idx = _pd.DatetimeIndex([])
@@ -363,37 +312,11 @@ def reindex_dfs(dfs, ignore_tz):
 
     return dfs
 
-def _download_one_threaded(ctx, ticker, start=None, end=None,
-                           auto_adjust=False, back_adjust=False, repair=False,
-                           actions=False, progress=True, period=None,
-                           interval="1d", prepost=False,
-                           keepna=False, rounding=False, timeout=10):
-    _download_one(ctx, ticker, start, end, auto_adjust, back_adjust, repair,
-                  actions, period, interval, prepost, rounding,
-                  keepna, timeout)
-    if progress:
-        ctx.progress_bar.animate()
 
-
-def _download_one(ctx, ticker, start=None, end=None,
-                  auto_adjust=False, back_adjust=False, repair=False,
-                  actions=False, period=None, interval="1d",
-                  prepost=False, rounding=False,
-                  keepna=False, timeout=10):
-    data = None
-    sym = ticker.upper()
-
-    backup = YfConfig.network.hide_exceptions
-    YfConfig.network.hide_exceptions = False
+def _download_one(ctx, sym, **history_kwargs):
     try:
-        tkr = Ticker(ticker)
-        data = tkr.history(
-            period=period, interval=interval,
-            start=start, end=end, prepost=prepost,
-            actions=actions, auto_adjust=auto_adjust,
-            back_adjust=back_adjust, repair=repair,
-            rounding=rounding, keepna=keepna, timeout=timeout
-        )
+        tkr = Ticker(sym)
+        data = tkr.history(**history_kwargs)
         with ctx.lock:
             ctx.dfs[sym] = data
             # PriceHistory records soft errors (e.g. delisted, missing tz)
@@ -404,12 +327,7 @@ def _download_one(ctx, ticker, start=None, end=None,
     except Exception as e:
         with ctx.lock:
             ctx.dfs[sym] = utils.empty_df()
-            ctx.errors[sym] = repr(e)
-            ctx.tracebacks[sym] = traceback.format_exc()
-
-    YfConfig.network.hide_exceptions = backup
-
-    return data
+            ctx.record_exception(sym, e)
 
 
 def _attr_one(ctx, sym, tkr, attr_name):
@@ -431,7 +349,4 @@ def _attr_one(ctx, sym, tkr, attr_name):
             if isinstance(e, YFRateLimitError):
                 ctx.rate_limited = True
             ctx.results[sym] = None
-            ctx.errors[sym] = repr(e)
-            ctx.tracebacks[sym] = traceback.format_exc()
-
-    return ctx.results[sym]
+            ctx.record_exception(sym, e)
