@@ -1,5 +1,6 @@
 import peewee as _peewee
 from threading import Lock
+from typing import Generic, Optional, TypeVar
 import os as _os
 import platformdirs as _ad
 import atexit as _atexit
@@ -11,36 +12,35 @@ from http.cookiejar import Cookie as _Cookie
 
 from .utils import get_yf_logger
 
+_DEFAULT_CACHE_DIR = _os.path.join(_ad.user_cache_dir(), "py-yfinance")
 _cache_init_lock = Lock()
 
 
-
-# --------------
-# TimeZone cache
-# --------------
-
-class _TzCacheException(Exception):
+class _CacheException(Exception):
     pass
 
 
-class _TzCacheManager:
-    _tz_cache = None
+_C = TypeVar("_C", bound="_Cache")
+
+
+class _CacheManager(Generic[_C]):
+    _cache: Optional[_C] = None
+    _cache_cls: type[_C]
 
     @classmethod
-    def get_tz_cache(cls):
-        if cls._tz_cache is None:
+    def get_cache(cls):
+        if cls._cache is None:
             with _cache_init_lock:
-                cls._initialise()
-        return cls._tz_cache
-
-    @classmethod
-    def _initialise(cls, cache_dir=None):
-        cls._tz_cache = _TzCache()
+                if cls._cache is None:
+                    cls._cache = cls._cache_cls()
+        return cls._cache
 
 
-class _TzDBManager:
+class _DBManager:
+    label: str
+    _filename: str
     _db = None
-    _cache_dir = _os.path.join(_ad.user_cache_dir(), "py-yfinance")
+    _cache_dir = _DEFAULT_CACHE_DIR
 
     @classmethod
     def get_database(cls):
@@ -54,31 +54,29 @@ class _TzDBManager:
             try:
                 cls._db.close()
             except Exception:
-                # Must discard exceptions because Python trying to quit.
+                # Ignore errors during interpreter shutdown.
                 pass
 
-
     @classmethod
-    def _initialise(cls, cache_dir=None):
-        if cache_dir is not None:
-            cls._cache_dir = cache_dir
-
+    def _initialise(cls):
         if not _os.path.isdir(cls._cache_dir):
             try:
                 _os.makedirs(cls._cache_dir)
             except OSError as err:
-                raise _TzCacheException(f"Error creating TzCache folder: '{cls._cache_dir}' reason: {err}")
+                raise _CacheException(f"Error creating {cls.label} folder: '{cls._cache_dir}' reason: {err}")
         elif not (_os.access(cls._cache_dir, _os.R_OK) and _os.access(cls._cache_dir, _os.W_OK)):
-            raise _TzCacheException(f"Cannot read and write in TzCache folder: '{cls._cache_dir}'")
+            raise _CacheException(f"Cannot read and write in {cls.label} folder: '{cls._cache_dir}'")
 
+        # One connection shared by all threads and closed at exit; _Cache
+        # serialises access to it. peewee's default opens a connection per
+        # thread and never closes it, so every thread of a threaded download
+        # left the database files open until the next garbage collection.
         cls._db = _peewee.SqliteDatabase(
-            _os.path.join(cls._cache_dir, 'tkr-tz.db'),
+            _os.path.join(cls._cache_dir, cls._filename),
+            thread_safe=False,
+            check_same_thread=False,
             pragmas={'journal_mode': 'wal', 'cache_size': -64}
         )
-
-        old_cache_file_path = _os.path.join(cls._cache_dir, "tkr-tz.csv")
-        if _os.path.isfile(old_cache_file_path):
-            _os.remove(old_cache_file_path)
 
     @classmethod
     def set_location(cls, new_cache_dir):
@@ -91,38 +89,59 @@ class _TzDBManager:
     def get_location(cls):
         return cls._cache_dir
 
-# close DB when Python exists
-_atexit.register(_TzDBManager.close_db)
+
+class _TzDBManager(_DBManager):
+    label = "TzCache"
+    _filename = "tkr-tz.db"
+
+    @classmethod
+    def _initialise(cls):
+        super()._initialise()
+        old_cache_file_path = _os.path.join(cls._cache_dir, "tkr-tz.csv")
+        if _os.path.isfile(old_cache_file_path):
+            _os.remove(old_cache_file_path)
 
 
-tz_db_proxy = _peewee.Proxy()
-class _TZ_KV(_peewee.Model):
-    key = _peewee.CharField(primary_key=True)
-    value = _peewee.CharField(null=True)
-    
-    class Meta:
-        database = tz_db_proxy
-        without_rowid = True
+class _CookieDBManager(_DBManager):
+    label = "CookieCache"
+    _filename = "cookies.db"
 
 
-class _TzCache:
+class _ISINDBManager(_DBManager):
+    label = "ISINCache"
+    _filename = "isin-tkr.db"
+
+
+_DB_MANAGERS = (_TzDBManager, _CookieDBManager, _ISINDBManager)
+for _manager in _DB_MANAGERS:
+    _atexit.register(_manager.close_db)
+
+
+class _Cache:
+    _db_manager: type[_DBManager]
+    _model: type[_peewee.Model]
+
     def __init__(self):
-        self.initialised = -1
+        self.initialised = -1  # -1: not attempted, 0: failed, 1: ready
         self.db = None
-        self.dummy = False
+        self._lock = Lock()
+
+    @property
+    def dummy(self):
+        return self.initialised == 0
 
     def get_db(self):
         if self.db is not None:
             return self.db
 
         try:
-            self.db = _TzDBManager.get_database()
-        except _TzCacheException as err:
-            get_yf_logger().info(f"Failed to create TzCache, reason: {err}. "
-                                 "TzCache will not be used. "
+            self.db = self._db_manager.get_database()
+        except _CacheException as err:
+            label = self._db_manager.label
+            get_yf_logger().info(f"Failed to create {label}, reason: {err}. "
+                                 f"{label} will not be used. "
                                  "Tip: You can direct cache to use a different location with 'set_tz_cache_location(mylocation)'")
-            self.dummy = True
-            return None
+            self.initialised = 0
         return self.db
 
     def initialise(self):
@@ -131,146 +150,103 @@ class _TzCache:
 
         db = self.get_db()
         if db is None:
-            self.initialised = 0  # failure
             return
 
-        db.connect()
-        tz_db_proxy.initialize(db)
+        db.connect(reuse_if_open=True)
+        self._model._meta.database.initialize(db)
         try:
-            db.create_tables([_TZ_KV])
+            db.create_tables([self._model])
         except _peewee.OperationalError as e:
-            if 'WITHOUT' in str(e):
-                _TZ_KV._meta.without_rowid = False
-                db.create_tables([_TZ_KV])
-            else:
+            if 'WITHOUT' not in str(e):
                 raise
-        self.initialised = 1  # success
+            self._model._meta.without_rowid = False
+            db.create_tables([self._model])
+        self.initialised = 1
 
     def lookup(self, key):
-        if self.dummy:
-            return None
-
-        if self.initialised == -1:
+        with self._lock:
             self.initialise()
-
-        if self.initialised == 0:  # failure
-            return None
-
-        try:
-            return _TZ_KV.get(_TZ_KV.key == key).value
-        except _TZ_KV.DoesNotExist:
-            return None
+            if self.db is None:
+                return None
+            return self._lookup(self.db, key)
 
     def store(self, key, value):
-        if self.dummy:
-            return
-
-        if self.initialised == -1:
+        with self._lock:
             self.initialise()
+            if self.db is None:
+                return
+            self._store(self.db, key, value)
 
-        if self.initialised == 0:  # failure
-            return
+    def _lookup(self, db, key):
+        raise NotImplementedError
 
-        db = self.get_db()
-        if db is None:
-            return
+    def _store(self, db, key, value):
+        raise NotImplementedError
+
+
+class _KVCache(_Cache):
+    _model: "type[_TZ_KV] | type[_ISIN_KV]"
+
+    def _lookup(self, db, key):
+        try:
+            return self._model.get(self._model.key == key).value
+        except self._model.DoesNotExist:
+            return None
+
+    def _store(self, db, key, value):
         if value is None:
-            q = _TZ_KV.delete().where(_TZ_KV.key == key)
-            q.execute()
+            self._model.delete().where(self._model.key == key).execute()
             return
+        self._replace(key, value)
+
+    def _replace(self, key, value):
         # Check for the key first instead of inserting and catching
         # IntegrityError: on Python 3.11 with peewee 3.16 the failed insert
         # keeps the database file open until the next garbage collection.
-        old_value = self.lookup(key)
+        old_value = self._lookup(self.db, key)
         if old_value == value:
             return
         if old_value is not None:
             get_yf_logger().debug(f"Value for key {key} changed from {old_value} to {value}.")
-        _TZ_KV.replace(key=key, value=value).execute()
+        self._model.replace(key=key, value=value).execute()
+
+
+# --------------
+# TimeZone cache
+# --------------
+
+tz_db_proxy = _peewee.Proxy()
+
+
+class _TZ_KV(_peewee.Model):
+    key = _peewee.CharField(primary_key=True)
+    value = _peewee.CharField(null=True)
+
+    class Meta:
+        database = tz_db_proxy
+        without_rowid = True
+
+
+class _TzCache(_KVCache):
+    _db_manager = _TzDBManager
+    _model = _TZ_KV
+
+
+class _TzCacheManager(_CacheManager[_TzCache]):
+    _cache_cls = _TzCache
 
 
 def get_tz_cache():
-    return _TzCacheManager.get_tz_cache()
-
+    return _TzCacheManager.get_cache()
 
 
 # --------------
 # Cookie cache
 # --------------
 
-class _CookieCacheException(Exception):
-    pass
-
-
-class _CookieCacheManager:
-    _Cookie_cache = None
-
-    @classmethod
-    def get_cookie_cache(cls):
-        if cls._Cookie_cache is None:
-            with _cache_init_lock:
-                cls._initialise()
-        return cls._Cookie_cache
-
-    @classmethod
-    def _initialise(cls, cache_dir=None):
-        cls._Cookie_cache = _CookieCache()
-
-
-class _CookieDBManager:
-    _db = None
-    _cache_dir = _os.path.join(_ad.user_cache_dir(), "py-yfinance")
-
-    @classmethod
-    def get_database(cls):
-        if cls._db is None:
-            cls._initialise()
-        return cls._db
-
-    @classmethod
-    def close_db(cls):
-        if cls._db is not None:
-            try:
-                cls._db.close()
-            except Exception:
-                # Must discard exceptions because Python trying to quit.
-                pass
-
-
-    @classmethod
-    def _initialise(cls, cache_dir=None):
-        if cache_dir is not None:
-            cls._cache_dir = cache_dir
-
-        if not _os.path.isdir(cls._cache_dir):
-            try:
-                _os.makedirs(cls._cache_dir)
-            except OSError as err:
-                raise _CookieCacheException(f"Error creating CookieCache folder: '{cls._cache_dir}' reason: {err}")
-        elif not (_os.access(cls._cache_dir, _os.R_OK) and _os.access(cls._cache_dir, _os.W_OK)):
-            raise _CookieCacheException(f"Cannot read and write in CookieCache folder: '{cls._cache_dir}'")
-
-        cls._db = _peewee.SqliteDatabase(
-            _os.path.join(cls._cache_dir, 'cookies.db'),
-            pragmas={'journal_mode': 'wal', 'cache_size': -64}
-        )
-
-    @classmethod
-    def set_location(cls, new_cache_dir):
-        if cls._db is not None:
-            cls._db.close()
-            cls._db = None
-        cls._cache_dir = new_cache_dir
-
-    @classmethod
-    def get_location(cls):
-        return cls._cache_dir
-
-# close DB when Python exists
-_atexit.register(_CookieDBManager.close_db)
-
-
 Cookie_db_proxy = _peewee.Proxy()
+
+
 class ISODateTimeField(_peewee.DateTimeField):
     # Ensure Python datetime is read & written correctly for sqlite, 
     # because user discovered peewee allowed an invalid datetime
@@ -376,57 +352,18 @@ def _cookies_from_legacy_pickle(data):
     return raw
 
 
-class _CookieCache:
-    def __init__(self):
-        self.initialised = -1
-        self.db = None
-        self.dummy = False
+class _CookieCache(_Cache):
+    _db_manager = _CookieDBManager
+    _model = _CookieSchema
 
-    def get_db(self):
-        if self.db is not None:
-            return self.db
-
-        try:
-            self.db = _CookieDBManager.get_database()
-        except _CookieCacheException as err:
-            get_yf_logger().info(f"Failed to create CookieCache, reason: {err}. "
-                                 "CookieCache will not be used. "
-                                 "Tip: You can direct cache to use a different location with 'set_tz_cache_location(mylocation)'")
-            self.dummy = True
-            return None
-        return self.db
-
-    def initialise(self):
-        if self.initialised != -1:
-            return
-
-        db = self.get_db()
-        if db is None:
-            self.initialised = 0  # failure
-            return
-
-        db.connect()
-        Cookie_db_proxy.initialize(db)
-        try:
-            db.create_tables([_CookieSchema])
-        except _peewee.OperationalError as e:
-            if 'WITHOUT' in str(e):
-                _CookieSchema._meta.without_rowid = False
-                db.create_tables([_CookieSchema])
-            else:
-                raise
-        self.initialised = 1  # success
-
+    # Keep the cookie cache's own parameter names for keyword callers.
     def lookup(self, strategy):
-        if self.dummy:
-            return None
+        return super().lookup(strategy)
 
-        if self.initialised == -1:
-            self.initialise()
+    def store(self, strategy, cookie):
+        super().store(strategy, cookie)
 
-        if self.initialised == 0:  # failure
-            return None
-
+    def _lookup(self, db, strategy):
         _bad = (ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError)
         json_key = strategy + _COOKIE_JSON_SUFFIX
 
@@ -462,7 +399,7 @@ class _CookieCache:
             # under this key. Old versions cannot read it, so move it to the
             # JSON row; they then see a cache miss and fetch their own cookie.
             try:
-                with self.get_db().atomic():
+                with db.atomic():
                     _CookieSchema.delete().where(_CookieSchema.strategy == strategy).execute()
                     _CookieSchema.replace(strategy=json_key, fetch_date=data.fetch_date,
                                           cookie_bytes=_cookies_to_json(cookie)).execute()
@@ -471,123 +408,33 @@ class _CookieCache:
                 get_yf_logger().debug(f"Failed to move JSON cookie out of the legacy cache row: {e}")
         return {'cookie':cookie, 'age':_dt.datetime.now()-data.fetch_date}
 
-    def store(self, strategy, cookie):
-        if self.dummy:
-            return
-
-        if self.initialised == -1:
-            self.initialise()
-
-        if self.initialised == 0:  # failure
-            return
-
-        db = self.get_db()
-        if db is None:
-            return
-        # Only the JSON row is written; see lookup() for why the row named
+    def _store(self, db, strategy, cookie):
+        # Only the JSON row is written; see _lookup() for why the row named
         # just `strategy` is left alone.
         json_key = strategy + _COOKIE_JSON_SUFFIX
-        try:
-            q = _CookieSchema.delete().where(_CookieSchema.strategy == json_key)
-            q.execute()
-            if cookie is None:
-                return
-            with db.atomic():
-                cookie_json = _cookies_to_json(cookie)
-                _CookieSchema.insert(strategy=json_key, cookie_bytes=cookie_json).execute()
-        except _peewee.IntegrityError:
-            raise
-            # # Integrity error means the strategy already exists. Try updating the strategy.
-            # old_value = self.lookup(strategy)
-            # if old_value != cookie:
-            #     get_yf_logger().debug(f"cookie for strategy {strategy} changed from {old_value} to {cookie}.")
-            #     with db.atomic():
-            #         q = _CookieSchema.update(cookie=cookie).where(_CookieSchema.strategy == strategy)
-            #         q.execute()
+        _CookieSchema.delete().where(_CookieSchema.strategy == json_key).execute()
+        if cookie is None:
+            return
+        with db.atomic():
+            cookie_json = _cookies_to_json(cookie)
+            _CookieSchema.insert(strategy=json_key, cookie_bytes=cookie_json).execute()
+
+
+class _CookieCacheManager(_CacheManager[_CookieCache]):
+    _cache_cls = _CookieCache
 
 
 def get_cookie_cache():
-    return _CookieCacheManager.get_cookie_cache()
-
+    return _CookieCacheManager.get_cache()
 
 
 # --------------
 # ISIN cache
 # --------------
 
-class _ISINCacheException(Exception):
-    pass
-
-
-class _ISINCacheManager:
-    _isin_cache = None
-
-    @classmethod
-    def get_isin_cache(cls):
-        if cls._isin_cache is None:
-            with _cache_init_lock:
-                cls._initialise()
-        return cls._isin_cache
-
-    @classmethod
-    def _initialise(cls, cache_dir=None):
-        cls._isin_cache = _ISINCache()
-
-
-class _ISINDBManager:
-    _db = None
-    _cache_dir = _os.path.join(_ad.user_cache_dir(), "py-yfinance")
-
-    @classmethod
-    def get_database(cls):
-        if cls._db is None:
-            cls._initialise()
-        return cls._db
-
-    @classmethod
-    def close_db(cls):
-        if cls._db is not None:
-            try:
-                cls._db.close()
-            except Exception:
-                # Must discard exceptions because Python trying to quit.
-                pass
-
-
-    @classmethod
-    def _initialise(cls, cache_dir=None):
-        if cache_dir is not None:
-            cls._cache_dir = cache_dir
-
-        if not _os.path.isdir(cls._cache_dir):
-            try:
-                _os.makedirs(cls._cache_dir)
-            except OSError as err:
-                raise _ISINCacheException(f"Error creating ISINCache folder: '{cls._cache_dir}' reason: {err}")
-        elif not (_os.access(cls._cache_dir, _os.R_OK) and _os.access(cls._cache_dir, _os.W_OK)):
-            raise _ISINCacheException(f"Cannot read and write in ISINCache folder: '{cls._cache_dir}'")
-
-        cls._db = _peewee.SqliteDatabase(
-            _os.path.join(cls._cache_dir, 'isin-tkr.db'),
-            pragmas={'journal_mode': 'wal', 'cache_size': -64}
-        )
-
-    @classmethod
-    def set_location(cls, new_cache_dir):
-        if cls._db is not None:
-            cls._db.close()
-            cls._db = None
-        cls._cache_dir = new_cache_dir
-
-    @classmethod
-    def get_location(cls):
-        return cls._cache_dir
-
-# close DB when Python exists
-_atexit.register(_ISINDBManager.close_db)
-
-
 isin_db_proxy = _peewee.Proxy()
+
+
 class _ISIN_KV(_peewee.Model):
     key = _peewee.CharField(primary_key=True)
     value = _peewee.CharField(null=True)
@@ -598,100 +445,26 @@ class _ISIN_KV(_peewee.Model):
         without_rowid = True
 
 
-class _ISINCache:
-    def __init__(self):
-        self.initialised = -1
-        self.db = None
-        self.dummy = False
+class _ISINCache(_KVCache):
+    _db_manager = _ISINDBManager
+    _model = _ISIN_KV
 
-    def get_db(self):
-        if self.db is not None:
-            return self.db
-
-        try:
-            self.db = _ISINDBManager.get_database()
-        except _ISINCacheException as err:
-            get_yf_logger().info(f"Failed to create ISINCache, reason: {err}. "
-                                 "ISINCache will not be used. "
-                                 "Tip: You can direct cache to use a different location with 'set_isin_cache_location(mylocation)'")
-            self.dummy = True
-            return None
-        return self.db
-
-    def initialise(self):
-        if self.initialised != -1:
-            return
-
-        db = self.get_db()
-        if db is None:
-            self.initialised = 0  # failure
-            return
-
-        db.connect()
-        isin_db_proxy.initialize(db)
-        try:
-            db.create_tables([_ISIN_KV])
-        except _peewee.OperationalError as e:
-            if 'WITHOUT' in str(e):
-                _ISIN_KV._meta.without_rowid = False
-                db.create_tables([_ISIN_KV])
-            else:
-                raise
-        self.initialised = 1  # success
-
-    def lookup(self, key):
-        if self.dummy:
-            return None
-
-        if self.initialised == -1:
-            self.initialise()
-
-        if self.initialised == 0:  # failure
-            return None
-
-        try:
-            return _ISIN_KV.get(_ISIN_KV.key == key).value
-        except _ISIN_KV.DoesNotExist:
-            return None
-
-    def store(self, key, value):
-        if self.dummy:
-            return
-
-        if self.initialised == -1:
-            self.initialise()
-
-        if self.initialised == 0:  # failure
-            return
-
-        db = self.get_db()
-        if db is None:
-            return
-        if value is None:
-            q = _ISIN_KV.delete().where(_ISIN_KV.key == key)
-            q.execute()
-            return
-
-        # Remove existing rows with same value that are older than 1 week
+    def _replace(self, key, value):
+        # Remove existing rows with the same value that are older than one week.
         one_week_ago = _dt.datetime.now() - _dt.timedelta(weeks=1)
-        old_rows_query = _ISIN_KV.delete().where(
+        _ISIN_KV.delete().where(
             (_ISIN_KV.value == value) &
             (_ISIN_KV.created_at < one_week_ago)
-        )
-        old_rows_query.execute()
+        ).execute()
+        super()._replace(key, value)
 
-        # Check for the key first instead of inserting and catching
-        # IntegrityError, for the same reason as in _TzCache.store().
-        old_value = self.lookup(key)
-        if old_value == value:
-            return
-        if old_value is not None:
-            get_yf_logger().debug(f"Value for key {key} changed from {old_value} to {value}.")
-        _ISIN_KV.replace(key=key, value=value, created_at=_dt.datetime.now()).execute()
+
+class _ISINCacheManager(_CacheManager[_ISINCache]):
+    _cache_cls = _ISINCache
 
 
 def get_isin_cache():
-    return _ISINCacheManager.get_isin_cache()
+    return _ISINCacheManager.get_cache()
 
 
 # --------------
@@ -706,9 +479,9 @@ def set_cache_location(cache_dir: str):
     :param cache_dir: Path to use for caches
     :return: None
     """
-    _TzDBManager.set_location(cache_dir)
-    _CookieDBManager.set_location(cache_dir)
-    _ISINDBManager.set_location(cache_dir)
+    for manager in _DB_MANAGERS:
+        manager.set_location(cache_dir)
+
 
 def set_tz_cache_location(cache_dir: str):
     set_cache_location(cache_dir)
