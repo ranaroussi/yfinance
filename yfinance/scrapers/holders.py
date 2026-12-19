@@ -3,19 +3,17 @@ import pandas as pd
 
 from yfinance import utils
 from yfinance.config import YfConfig
-from yfinance.const import _BASE_URL_
 from yfinance.data import YfData
 from yfinance.exceptions import YFDataException
+from yfinance.scrapers._quote_summary import LazyScraper, get_quote_summary, raw_value
 
-_QUOTE_SUMMARY_URL_ = f"{_BASE_URL_}/v10/finance/quoteSummary"
 
-class Holders:
+class Holders(LazyScraper):
     def __init__(self, data: YfData, symbol: str):
         self._data = data
         self._symbol = symbol
 
         self._major = None
-        self._major_direct_holders = None
         self._institutional = None
         self._mutualfund = None
 
@@ -25,57 +23,45 @@ class Holders:
 
     @property
     def major(self) -> pd.DataFrame:
-        if self._major is None:
-            self._fetch_and_parse()
+        self._ensure_fetched(self._major)
         return self._major
 
     @property
     def institutional(self) -> pd.DataFrame:
-        if self._institutional is None:
-            self._fetch_and_parse()
+        self._ensure_fetched(self._institutional)
         return self._institutional
 
     @property
     def mutualfund(self) -> pd.DataFrame:
-        if self._mutualfund is None:
-            self._fetch_and_parse()
+        self._ensure_fetched(self._mutualfund)
         return self._mutualfund
 
     @property
     def insider_transactions(self) -> pd.DataFrame:
-        if self._insider_transactions is None:
-            self._fetch_and_parse()
+        self._ensure_fetched(self._insider_transactions)
         return self._insider_transactions
 
     @property
     def insider_purchases(self) -> pd.DataFrame:
-        if self._insider_purchases is None:
-            self._fetch_and_parse()
+        self._ensure_fetched(self._insider_purchases)
         return self._insider_purchases
 
     @property
     def insider_roster(self) -> pd.DataFrame:
-        if self._insider_roster is None:
-            self._fetch_and_parse()
+        self._ensure_fetched(self._insider_roster)
         return self._insider_roster
 
-    def _fetch(self):
-        modules = ','.join(
-            ["institutionOwnership", "fundOwnership", "majorDirectHolders", "majorHoldersBreakdown", "insiderTransactions", "insiderHolders", "netSharePurchaseActivity"])
-        params_dict = {"modules": modules, "corsDomain": "finance.yahoo.com", "formatted": "false"}
-        result = self._data.get_raw_json(f"{_QUOTE_SUMMARY_URL_}/{self._symbol}", params=params_dict)
-        return result
-
     def _fetch_and_parse(self):
+        modules = ("institutionOwnership,fundOwnership,majorHoldersBreakdown,"
+                   "insiderTransactions,insiderHolders,netSharePurchaseActivity")
         try:
-            result = self._fetch()
+            result = get_quote_summary(self._data, self._symbol, modules, include_symbol=False)
         except HTTPError as e:
             if not YfConfig.debug.hide_exceptions:
                 raise
             utils.get_yf_logger().error(str(e) + e.response.text)
 
             self._major = pd.DataFrame()
-            self._major_direct_holders = pd.DataFrame()
             self._institutional = pd.DataFrame()
             self._mutualfund = pd.DataFrame()
             self._insider_transactions = pd.DataFrame()
@@ -86,10 +72,8 @@ class Holders:
 
         try:
             data = result["quoteSummary"]["result"][0]
-            # parse "institutionOwnership", "fundOwnership", "majorDirectHolders", "majorHoldersBreakdown", "insiderTransactions", "insiderHolders", "netSharePurchaseActivity"
-            self._parse_institution_ownership(data.get("institutionOwnership", {}))
-            self._parse_fund_ownership(data.get("fundOwnership", {}))
-            # self._parse_major_direct_holders(data.get("majorDirectHolders", {}))  # need more data to investigate
+            self._institutional = self._parse_ownership(data.get("institutionOwnership", {}))
+            self._mutualfund = self._parse_ownership(data.get("fundOwnership", {}))
             self._parse_major_holders_breakdown(data.get("majorHoldersBreakdown", {}))
             self._parse_insider_transactions(data.get("insiderTransactions", {}))
             self._parse_insider_holders(data.get("insiderHolders", {}))
@@ -100,46 +84,20 @@ class Holders:
             raise YFDataException("Failed to parse holders json data.")
 
     @staticmethod
-    def _parse_raw_values(data):
-        if isinstance(data, dict) and "raw" in data:
-            return data["raw"]
-        return data
-
-    def _parse_institution_ownership(self, data):
-        holders = data.get("ownershipList", {})
+    def _holder_frame(holders):
         for owner in holders:
             for k, v in owner.items():
-                owner[k] = self._parse_raw_values(v)
+                owner[k] = raw_value(v, default=v)
             del owner["maxAge"]
-        df = pd.DataFrame(holders)
-        if not df.empty:
-            df["reportDate"] = pd.to_datetime(df["reportDate"], unit="s")
-            df = df.rename(columns={"reportDate": "Date Reported", "organization": "Holder", "position": "Shares", "value": "Value"})  # "pctHeld": "% Out"
-        self._institutional = df
+        return pd.DataFrame(holders)
 
-    def _parse_fund_ownership(self, data):
-        holders = data.get("ownershipList", {})
-        for owner in holders:
-            for k, v in owner.items():
-                owner[k] = self._parse_raw_values(v)
-            del owner["maxAge"]
-        df = pd.DataFrame(holders)
+    def _parse_ownership(self, data):
+        df = self._holder_frame(data.get("ownershipList", {}))
         if not df.empty:
             df["reportDate"] = pd.to_datetime(df["reportDate"], unit="s")
-            df = df.rename(columns={"reportDate": "Date Reported", "organization": "Holder", "position": "Shares", "value": "Value"})
-        self._mutualfund = df
-
-    def _parse_major_direct_holders(self, data):
-        holders = data.get("holders", {})
-        for owner in holders:
-            for k, v in owner.items():
-                owner[k] = self._parse_raw_values(v)
-            del owner["maxAge"]
-        df = pd.DataFrame(holders)
-        if not df.empty:
-            df["reportDate"] = pd.to_datetime(df["reportDate"], unit="s")
-            df = df.rename(columns={"reportDate": "Date Reported", "organization": "Holder", "positionDirect": "Shares", "valueDirect": "Value"})
-        self._major_direct_holders = df
+            df = df.rename(columns={"reportDate": "Date Reported", "organization": "Holder",
+                                    "position": "Shares", "value": "Value"})
+        return df
 
     def _parse_major_holders_breakdown(self, data):
         if "maxAge" in data:
@@ -151,12 +109,7 @@ class Holders:
         self._major = df
 
     def _parse_insider_transactions(self, data):
-        holders = data.get("transactions", {})
-        for owner in holders:
-            for k, v in owner.items():
-                owner[k] = self._parse_raw_values(v)
-            del owner["maxAge"]
-        df = pd.DataFrame(holders)
+        df = self._holder_frame(data.get("transactions", {}))
         if not df.empty:
             df["startDate"] = pd.to_datetime(df["startDate"], unit="s")
             df = df.rename(columns={
@@ -173,12 +126,7 @@ class Holders:
         self._insider_transactions = df
 
     def _parse_insider_holders(self, data):
-        holders = data.get("holders", {})
-        for owner in holders:
-            for k, v in owner.items():
-                owner[k] = self._parse_raw_values(v)
-            del owner["maxAge"]
-        df = pd.DataFrame(holders)
+        df = self._holder_frame(data.get("holders", {}))
         if not df.empty:
             for col in ["positionDirectDate", "positionIndirectDate", "latestTransDate"]:
                 if col in df:
@@ -196,10 +144,8 @@ class Holders:
                 "positionIndirect": "Shares Owned Indirectly"
             })
 
-            df["Name"] = df["Name"].astype(str)
-            df["Position"] = df["Position"].astype(str)
-            df["URL"] = df["URL"].astype(str)
-            df["Most Recent Transaction"] = df["Most Recent Transaction"].astype(str)
+            for col in ["Name", "Position", "URL", "Most Recent Transaction"]:
+                df[col] = df[col].astype(str)
 
         self._insider_roster = df
 

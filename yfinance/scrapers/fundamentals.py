@@ -8,7 +8,7 @@ from yfinance._http import HTTPError
 from yfinance.config import YfConfig
 from yfinance.data import YfData
 from yfinance.exceptions import YFException, YFNotImplementedError
-from yfinance.scrapers.quote import _QUOTE_SUMMARY_URL_
+from yfinance.scrapers._quote_summary import get_quote_summary
 
 class Fundamentals:
 
@@ -17,12 +17,6 @@ class Fundamentals:
         self._symbol = symbol
 
         self._earnings = None
-        self._financials = None
-        self._shares = None
-
-        self._financials_data = None
-        self._fin_data_quote = None
-        self._basics_already_scraped = False
         self._financials = Financials(data, symbol)
 
     @property
@@ -36,9 +30,8 @@ class Fundamentals:
         return self._earnings
 
     def _fetch_earnings(self) -> dict:
-        params = {"modules": "earnings", "corsDomain": "finance.yahoo.com", "formatted": "false", "symbol": self._symbol}
         try:
-            data = self._data.get_raw_json(f"{_QUOTE_SUMMARY_URL_}/{self._symbol}", params=params)
+            data = get_quote_summary(self._data, self._symbol, "earnings")
             module = data['quoteSummary']['result'][0]['earnings']
         except (HTTPError, TypeError, KeyError, IndexError) as e:
             if not YfConfig.debug.hide_exceptions:
@@ -59,36 +52,29 @@ class Fundamentals:
 
     @property
     def shares(self) -> pd.DataFrame:
-        if self._shares is None:
-            raise YFNotImplementedError('shares')
-        return self._shares
+        raise YFNotImplementedError('shares')
 
 
 class Financials:
     def __init__(self, data: YfData, symbol: str):
         self._data = data
         self._symbol = symbol
-        self._income_time_series = {}
-        self._balance_sheet_time_series = {}
-        self._cash_flow_time_series = {}
+        self._time_series = {}
 
     def get_income_time_series(self, freq="yearly") -> pd.DataFrame:
-        res = self._income_time_series
-        if freq not in res:
-            res[freq] = self._fetch_time_series("income", freq)
-        return res[freq]
+        return self._get_time_series("income", freq)
 
     def get_balance_sheet_time_series(self, freq="yearly") -> pd.DataFrame:
-        res = self._balance_sheet_time_series
-        if freq not in res:
-            res[freq] = self._fetch_time_series("balance-sheet", freq)
-        return res[freq]
+        return self._get_time_series("balance-sheet", freq)
 
     def get_cash_flow_time_series(self, freq="yearly") -> pd.DataFrame:
-        res = self._cash_flow_time_series
-        if freq not in res:
-            res[freq] = self._fetch_time_series("cash-flow", freq)
-        return res[freq]
+        return self._get_time_series("cash-flow", freq)
+
+    def _get_time_series(self, name, freq):
+        key = (name, freq)
+        if key not in self._time_series:
+            self._time_series[key] = self._fetch_time_series(name, freq)
+        return self._time_series[key]
 
     @utils.log_indent_decorator
     def _fetch_time_series(self, name, timescale):
@@ -131,7 +117,6 @@ class Financials:
         except Exception:
             if not YfConfig.debug.hide_exceptions:
                 raise
-            pass
 
     # Tuned so the resulting URL stays under ~2KB even for the longest "annual"
     # prefix, which keeps it below the practical limits of typical NAT / proxy
@@ -154,7 +139,6 @@ class Financials:
         types = [timescale + k for k in keys] + list(code_to_key)
 
         ts_url_base = f"https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{self._symbol}?symbol={self._symbol}"
-        full_url = ts_url_base + "&type=" + ",".join(types) + period_qs
 
         # Fast path: single long URL. Falls back to chunked requests if it
         # fails (silent drop on WSL2 NAT / restrictive proxies). Sticky so a
@@ -164,6 +148,7 @@ class Financials:
         if self._data.fundamentals_use_chunked:
             data_raw = self._fetch_fundamentals_chunked(ts_url_base, types, period_qs)
         else:
+            full_url = ts_url_base + "&type=" + ",".join(types) + period_qs
             try:
                 data_raw = self._fetch_fundamentals_payload(full_url)
             except Exception as e:
@@ -188,24 +173,19 @@ class Financials:
                 v2_raw.append(d)
             else:
                 legacy_raw.append(d)
-        data_raw = legacy_raw
 
-        # Now reshape data into a table:
-        # Step 1: get columns and index:
+        # Reshape the legacy results into a table.
         timestamps = set()
         data_unpacked = {}
-        for x in data_raw:
-            for k in x.keys():
+        for x in legacy_raw:
+            for k, values in x.items():
                 if k == "timestamp":
-                    timestamps.update(x[k])
+                    timestamps.update(values)
                 else:
-                    data_unpacked[k] = x[k]
-        timestamps = sorted(list(timestamps))
-        dates = pd.to_datetime(timestamps, unit="s")
-        df = pd.DataFrame(columns=dates, index=list(data_unpacked.keys()))
+                    data_unpacked[k] = values
+        dates = pd.to_datetime(sorted(timestamps), unit="s")
+        df = pd.DataFrame(columns=dates, index=list(data_unpacked))
         for k, v in data_unpacked.items():
-            if df is None:
-                df = pd.DataFrame(columns=dates, index=[k])
             df.loc[k] = {pd.Timestamp(x["asOfDate"]): x["reportedValue"]["raw"] for x in v}
 
         df.index = df.index.str.replace("^" + timescale, "", regex=True)

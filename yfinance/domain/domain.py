@@ -2,6 +2,8 @@ from abc import ABC, abstractmethod
 import pandas as _pd
 from typing import Dict, List, Optional
 
+from .. import utils
+from ..config import YfConfig
 from ..const import _QUERY1_URL_
 from ..data import YfData
 from ..ticker import Ticker
@@ -9,10 +11,10 @@ from ..ticker import Ticker
 _QUERY_URL_ = f'{_QUERY1_URL_}/v1/finance'
 
 class Domain(ABC):
-    """
-    Abstract base class representing a domain entity in financial data, with key attributes 
-    and methods for fetching and parsing data. Derived classes must implement the `_fetch_and_parse()` method.
-    """
+    """Fetch common domain data and let subclasses parse their specific fields."""
+
+    _domain: str
+    _query_url: str
 
     def __init__(self, key: str, session=None, region: str = "US"):
         """
@@ -76,8 +78,7 @@ class Domain(ABC):
         Returns:
             Ticker: A Ticker object associated with the domain entity.
         """
-        self._ensure_fetched(self._symbol)
-        return Ticker(self._symbol)
+        return Ticker(self.symbol)
 
     @property
     def overview(self) -> Dict:
@@ -123,8 +124,7 @@ class Domain(ABC):
             Dict: The JSON response data from the request.
         """
         params_dict = {"formatted": "true", "withReturns": "true", "lang": "en-US", "region": self._region}
-        result = self._data.get_raw_json(query_url, params=params_dict)
-        return result
+        return self._data.get_raw_json(query_url, params=params_dict)
 
     def _parse_and_assign_common(self, data) -> None:
         """
@@ -180,20 +180,27 @@ class Domain(ABC):
         
         return _pd.DataFrame(top_companies_values, columns=top_companies_column).set_index('symbol')
 
-    @abstractmethod
-    def _fetch_and_parse(self) -> None:
-        """
-        Abstract method for fetching and parsing domain-specific data. 
-        Must be implemented by derived classes.
-        """
-        raise NotImplementedError("_fetch_and_parse() needs to be implemented by children classes")
-
     def _ensure_fetched(self, attribute) -> None:
-        """
-        Ensures that the given attribute is fetched by calling `_fetch_and_parse()` if the attribute is None.
-
-        Args:
-            attribute: The attribute to check and potentially fetch.
-        """
         if attribute is None:
             self._fetch_and_parse()
+
+    def _fetch_and_parse(self) -> None:
+        result = None
+        try:
+            result = self._fetch(self._query_url)
+            data = result['data']
+            self._parse_and_assign_common(data)
+            self._parse_domain(data)
+        except Exception as e:
+            if not YfConfig.debug.hide_exceptions:
+                raise
+            logger = utils.get_yf_logger()
+            logger.error(f"Failed to get {self._domain} data for '{self._key}' reason: {e}")
+            logger.debug("Got response: ")
+            logger.debug("-------------")
+            logger.debug(f" {result}")
+            logger.debug("-------------")
+
+    @abstractmethod
+    def _parse_domain(self, data: Dict) -> None:
+        """Populate fields specific to this domain."""

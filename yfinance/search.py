@@ -19,13 +19,9 @@
 # limitations under the License.
 #
 
-import json as _json
-
 from . import utils
-from .config import YfConfig
 from .const import _BASE_URL_
-from .data import YfData
-from .exceptions import YFDataException
+from .data import YfData, _decode_json
 
 
 class Search:
@@ -69,13 +65,6 @@ class Search:
 
         self._logger = utils.get_yf_logger()
 
-        self._response = {}
-        self._all = {}
-        self._quotes = []
-        self._news = []
-        self._lists = []
-        self._research = []
-        self._nav = []
 
         self.search()
 
@@ -97,19 +86,10 @@ class Search:
             "recommendedCount": self.recommended
         }
 
-        self._logger.debug(f'{self.query}: Yahoo GET parameters: {str(dict(params))}')
+        self._logger.debug(f'{self.query}: Yahoo GET parameters: {params}')
 
-        data = self._data.cache_get(url=url, params=params, timeout=self.timeout)
-        if data is None or "Will be right back" in data.text:
-            raise YFDataException("*** YAHOO! FINANCE IS CURRENTLY DOWN! ***")
-        try:
-            data = data.json()
-        except _json.JSONDecodeError:
-            if not YfConfig.debug.hide_exceptions:
-                raise
-            self._logger.error(f"{self.query}: 'search' fetch received faulty data")
-            data = {}
-
+        response = self._data.cache_get(url=url, params=params, timeout=self.timeout)
+        data = _decode_json(response, self._logger, f"{self.query}: 'search' fetch received faulty data", default={})
         self._response = data
         # Filter quotes to only include symbols
         self._quotes = [quote for quote in data.get("quotes", []) if "symbol" in quote]

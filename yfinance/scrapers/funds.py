@@ -3,13 +3,12 @@ from typing import Dict, Optional
 
 from yfinance import utils
 from yfinance.config import YfConfig
-from yfinance.const import _BASE_URL_
 from yfinance.data import YfData
 from yfinance.exceptions import YFDataException
+from yfinance.scrapers._quote_summary import LazyScraper, get_quote_summary, raw_value
 
-_QUOTE_SUMMARY_URL_ = f"{_BASE_URL_}/v10/finance/quoteSummary/"
 
-class FundsData:
+class FundsData(LazyScraper):
     """
     ETF and Mutual Funds Data
     Queried Modules: quoteType, summaryProfile, fundProfile, topHoldings
@@ -44,15 +43,14 @@ class FundsData:
         self._bond_ratings = None
         self._sector_weightings = None
 
-    def quote_type(self) -> str:
+    def quote_type(self) -> Optional[str]:
         """
         Returns the quote type of the fund.
 
         Returns:
-            str: The quote type.
+            Optional[str]: The quote type, or None if unavailable.
         """
-        if self._quote_type is None:
-            self._fetch_and_parse()
+        self._ensure_fetched(self._quote_type)
         return self._quote_type
     
     @property
@@ -63,8 +61,7 @@ class FundsData:
         Returns:
             str: The description.
         """
-        if self._description is None:
-            self._fetch_and_parse()
+        self._ensure_fetched(self._description)
         return self._description
     
     @property
@@ -75,8 +72,7 @@ class FundsData:
         Returns:
             Dict[str, Optional[str]]: The fund overview.
         """
-        if self._fund_overview is None:
-            self._fetch_and_parse()
+        self._ensure_fetched(self._fund_overview)
         return self._fund_overview
 
     @property
@@ -87,8 +83,7 @@ class FundsData:
         Returns:
             pd.DataFrame: The fund operations.
         """
-        if self._fund_operations is None:
-            self._fetch_and_parse()
+        self._ensure_fetched(self._fund_operations)
         return self._fund_operations
 
     @property
@@ -99,8 +94,7 @@ class FundsData:
         Returns:
             Dict[str, float]: The asset classes.
         """
-        if self._asset_classes is None:
-            self._fetch_and_parse()
+        self._ensure_fetched(self._asset_classes)
         return self._asset_classes
 
     @property
@@ -111,8 +105,7 @@ class FundsData:
         Returns:
             pd.DataFrame: The top holdings.
         """
-        if self._top_holdings is None:
-            self._fetch_and_parse()
+        self._ensure_fetched(self._top_holdings)
         return self._top_holdings
 
     @property
@@ -123,8 +116,7 @@ class FundsData:
         Returns:
             pd.DataFrame: The equity holdings.
         """
-        if self._equity_holdings is None:
-            self._fetch_and_parse()
+        self._ensure_fetched(self._equity_holdings)
         return self._equity_holdings
 
     @property
@@ -135,8 +127,7 @@ class FundsData:
         Returns:
             pd.DataFrame: The bond holdings.
         """
-        if self._bond_holdings is None:
-            self._fetch_and_parse()
+        self._ensure_fetched(self._bond_holdings)
         return self._bond_holdings
 
     @property
@@ -147,8 +138,7 @@ class FundsData:
         Returns:
             Dict[str, float]: The bond ratings.
         """
-        if self._bond_ratings is None:
-            self._fetch_and_parse()
+        self._ensure_fetched(self._bond_ratings)
         return self._bond_ratings
 
     @property
@@ -159,34 +149,16 @@ class FundsData:
         Returns:
             Dict[str, float]: The sector weightings.
         """
-        if self._sector_weightings is None:
-            self._fetch_and_parse()
+        self._ensure_fetched(self._sector_weightings)
         return self._sector_weightings
 
-    def _fetch(self):
-        """
-        Fetches the raw JSON data from the API.
-
-        Returns:
-            dict: The raw JSON data.
-        """
-        modules = ','.join(["quoteType", "summaryProfile", "topHoldings", "fundProfile"])
-        params_dict = {"modules": modules, "corsDomain": "finance.yahoo.com", "symbol": self._symbol, "formatted": "false"}
-        result = self._data.get_raw_json(_QUOTE_SUMMARY_URL_+self._symbol, params=params_dict)
-        return result
-
     def _fetch_and_parse(self) -> None:
-        """
-        Fetches and parses the data from the API.
-        """
-        result = self._fetch()
+        modules = "quoteType,summaryProfile,topHoldings,fundProfile"
+        result = get_quote_summary(self._data, self._symbol, modules)
         try:
             data = result["quoteSummary"]["result"][0]
-            # check quote type
             self._quote_type = data["quoteType"]["quoteType"]
-            
-            # parse "summaryProfile", "topHoldings", "fundProfile"
-            self._parse_description(data["summaryProfile"])
+            self._description = data["summaryProfile"].get("longBusinessSummary", "")
             self._parse_top_holdings(data["topHoldings"])
             self._parse_fund_profile(data["fundProfile"])
         except KeyError:
@@ -203,31 +175,13 @@ class FundsData:
             logger.debug(f" {data}")
             logger.debug("-------------")
 
-    @staticmethod
-    def _parse_raw_values(data, default=None):
-        """
-        Parses raw values from the data.
-
-        Args:
-            data: The data to parse.
-            default: The default value if data is not a dictionary.
-
-        Returns:
-            The parsed value or the default value.
-        """
-        if not isinstance(data, dict):
-            return data
-        
-        return data.get("raw", default)
-
-    def _parse_description(self, data) -> None:
-        """
-        Parses the description from the data.
-
-        Args:
-            data: The data to parse.
-        """
-        self._description = data.get("longBusinessSummary", "")
+    def _comparison_table(self, fields, values, category, *, index="Average", suffix="Cat"):
+        """Pair each fund metric with its category average, in display order."""
+        return pd.DataFrame({
+            index: list(fields.values()),
+            self._symbol: [raw_value(values.get(key, pd.NA)) for key in fields],
+            "Category Average": [raw_value(category.get(key + suffix, pd.NA)) for key in fields],
+        }).set_index(index)
 
     def _parse_top_holdings(self, data) -> None:
         """
@@ -236,74 +190,43 @@ class FundsData:
         Args:
             data: The data to parse.
         """
-        # asset classes
         self._asset_classes = {
-            "cashPosition": self._parse_raw_values(data.get("cashPosition", None)),
-            "stockPosition": self._parse_raw_values(data.get("stockPosition", None)),
-            "bondPosition": self._parse_raw_values(data.get("bondPosition", None)),
-            "preferredPosition": self._parse_raw_values(data.get("preferredPosition", None)),
-            "convertiblePosition": self._parse_raw_values(data.get("convertiblePosition", None)),
-            "otherPosition": self._parse_raw_values(data.get("otherPosition", None))
+            key: raw_value(data.get(key))
+            for key in ("cashPosition", "stockPosition", "bondPosition", "preferredPosition",
+                        "convertiblePosition", "otherPosition")
         }
 
-        # top holdings
-        _holdings = data.get("holdings", [])
-        _symbol, _name, _holding_percent = [], [], []
-
-        for item in _holdings:
-            _symbol.append(item["symbol"])
-            _name.append(item["holdingName"])
-            _holding_percent.append(item["holdingPercent"])
-        
+        # Construct from columns so pandas infers the same dtypes for empty holdings.
+        symbols, names, percentages = [], [], []
+        for item in data.get("holdings", []):
+            symbols.append(item["symbol"])
+            names.append(item["holdingName"])
+            percentages.append(item["holdingPercent"])
         self._top_holdings = pd.DataFrame({
-            "Symbol": _symbol,
-            "Name": _name,
-            "Holding Percent": _holding_percent
+            "Symbol": symbols,
+            "Name": names,
+            "Holding Percent": percentages,
         }).set_index("Symbol")
 
-        # equity holdings
-        _equity_holdings = data.get("equityHoldings", {})
-        self._equity_holdings = pd.DataFrame({
-            "Average": ["Price/Earnings", "Price/Book", "Price/Sales", "Price/Cashflow", "Median Market Cap", "3 Year Earnings Growth"],
-            self._symbol: [
-                self._parse_raw_values(_equity_holdings.get("priceToEarnings", pd.NA)),
-                self._parse_raw_values(_equity_holdings.get("priceToBook", pd.NA)),
-                self._parse_raw_values(_equity_holdings.get("priceToSales", pd.NA)),
-                self._parse_raw_values(_equity_holdings.get("priceToCashflow", pd.NA)),
-                self._parse_raw_values(_equity_holdings.get("medianMarketCap", pd.NA)),
-                self._parse_raw_values(_equity_holdings.get("threeYearEarningsGrowth", pd.NA)),
-            ],
-            "Category Average": [
-                self._parse_raw_values(_equity_holdings.get("priceToEarningsCat", pd.NA)),
-                self._parse_raw_values(_equity_holdings.get("priceToBookCat", pd.NA)),
-                self._parse_raw_values(_equity_holdings.get("priceToSalesCat", pd.NA)),
-                self._parse_raw_values(_equity_holdings.get("priceToCashflowCat", pd.NA)),
-                self._parse_raw_values(_equity_holdings.get("medianMarketCapCat", pd.NA)),
-                self._parse_raw_values(_equity_holdings.get("threeYearEarningsGrowthCat", pd.NA)),
-            ]
-        }).set_index("Average")
-        
-        # bond holdings
-        _bond_holdings = data.get("bondHoldings", {})
-        self._bond_holdings = pd.DataFrame({
-            "Average": ["Duration", "Maturity", "Credit Quality"],
-            self._symbol: [
-                self._parse_raw_values(_bond_holdings.get("duration", pd.NA)),
-                self._parse_raw_values(_bond_holdings.get("maturity", pd.NA)),
-                self._parse_raw_values(_bond_holdings.get("creditQuality", pd.NA)),
-            ],
-            "Category Average": [
-                self._parse_raw_values(_bond_holdings.get("durationCat", pd.NA)),
-                self._parse_raw_values(_bond_holdings.get("maturityCat", pd.NA)),
-                self._parse_raw_values(_bond_holdings.get("creditQualityCat", pd.NA)),
-            ]
-        }).set_index("Average")
+        equity = data.get("equityHoldings", {})
+        self._equity_holdings = self._comparison_table({
+            "priceToEarnings": "Price/Earnings",
+            "priceToBook": "Price/Book",
+            "priceToSales": "Price/Sales",
+            "priceToCashflow": "Price/Cashflow",
+            "medianMarketCap": "Median Market Cap",
+            "threeYearEarningsGrowth": "3 Year Earnings Growth",
+        }, equity, equity)
 
-        # bond ratings
-        self._bond_ratings = dict((key, d[key]) for d in data.get("bondRatings", []) for key in d)
+        bonds = data.get("bondHoldings", {})
+        self._bond_holdings = self._comparison_table({
+            "duration": "Duration",
+            "maturity": "Maturity",
+            "creditQuality": "Credit Quality",
+        }, bonds, bonds)
 
-        # sector weightings
-        self._sector_weightings = dict((key, d[key]) for d in data.get("sectorWeightings", []) for key in d)
+        self._bond_ratings = {k: v for d in data.get("bondRatings", []) for k, v in d.items()}
+        self._sector_weightings = {k: v for d in data.get("sectorWeightings", []) for k, v in d.items()}
         
     def _parse_fund_profile(self, data):
         """
@@ -312,25 +235,10 @@ class FundsData:
         Args:
             data: The data to parse.
         """
-        self._fund_overview = {
-            "categoryName": data.get("categoryName", None), 
-            "family":       data.get("family", None), 
-            "legalType":    data.get("legalType", None)
-        }
-        
-        _fund_operations = data.get("feesExpensesInvestment", {})
-        _fund_operations_cat = data.get("feesExpensesInvestmentCat", {})
-
-        self._fund_operations = pd.DataFrame({
-            "Attributes": ["Annual Report Expense Ratio", "Annual Holdings Turnover", "Total Net Assets"],
-            self._symbol: [
-                self._parse_raw_values(_fund_operations.get("annualReportExpenseRatio", pd.NA)),
-                self._parse_raw_values(_fund_operations.get("annualHoldingsTurnover", pd.NA)),
-                self._parse_raw_values(_fund_operations.get("totalNetAssets", pd.NA))
-            ],
-            "Category Average": [
-                self._parse_raw_values(_fund_operations_cat.get("annualReportExpenseRatio", pd.NA)),
-                self._parse_raw_values(_fund_operations_cat.get("annualHoldingsTurnover", pd.NA)),
-                self._parse_raw_values(_fund_operations_cat.get("totalNetAssets", pd.NA))
-            ]
-        }).set_index("Attributes")
+        self._fund_overview = {key: data.get(key) for key in ("categoryName", "family", "legalType")}
+        self._fund_operations = self._comparison_table({
+            "annualReportExpenseRatio": "Annual Report Expense Ratio",
+            "annualHoldingsTurnover": "Annual Holdings Turnover",
+            "totalNetAssets": "Total Net Assets",
+        }, data.get("feesExpensesInvestment", {}), data.get("feesExpensesInvestmentCat", {}),
+            index="Attributes", suffix="")

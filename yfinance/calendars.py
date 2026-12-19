@@ -235,12 +235,9 @@ class Calendars:
             "query": query.to_dict(),
         }
 
-        if self._cache_request_body.get(calendar_type, None) and not force:
-            cache_body = self._cache_request_body[calendar_type]
-            if cache_body == body and calendar_type in self.calendars:
-                # Uses cache if force=False and new request has same body as previous
-                self._logger.debug(f"Getting {calendar_type=} from local cache")
-                return self.calendars[calendar_type]
+        if not force and self._cache_request_body.get(calendar_type) == body and calendar_type in self.calendars:
+            self._logger.debug(f"Getting {calendar_type=} from local cache")
+            return self.calendars[calendar_type]
         self._logger.debug(f"Fetching {calendar_type=} with {limit=}")
         response: Response = self._data.post(_CALENDAR_URL_, params=params, body=body)
 
@@ -251,8 +248,9 @@ class Calendars:
             json_data = {}
 
         # Error returned
-        if json_data.get("finance", {}).get("error", {}):
-            raise YFException(json_data.get("finance", {}).get("error", {}))
+        error = json_data.get("finance", {}).get("error")
+        if error:
+            raise YFException(error)
 
         result = self._cleanup_df(calendar_type, self._create_df(json_data))
         self.calendars[calendar_type] = result
@@ -260,16 +258,16 @@ class Calendars:
         return result
 
     def _create_df(self, json_data: dict) -> pd.DataFrame:
+        document = json_data["finance"]["result"][0]["documents"][0]
         columns = []
-        for col in json_data["finance"]["result"][0]["documents"][0]["columns"]:
+        for col in document["columns"]:
             columns.append(col["label"])
 
             if col["label"] == "Event Start Date" and col["type"] == "STRING":
                 # Rename duplicate columns Event Start Date
                 columns[-1] = "Timing"
 
-        rows = json_data["finance"]["result"][0]["documents"][0]["rows"]
-        return pd.DataFrame(rows, columns=columns)
+        return pd.DataFrame(document["rows"], columns=columns)
 
     def _cleanup_df(self, calendar_type: str, df: pd.DataFrame) -> pd.DataFrame:
         predef_cal: dict = PREDEFINED_CALENDARS[calendar_type]
@@ -283,8 +281,7 @@ class Calendars:
 
         # Format the dataframe
         df = df.set_index(predef_cal["df_index"])
-        for rename_from, rename_to in predef_cal["renames"].items():
-            df = df.rename(columns={rename_from: rename_to})
+        df = df.rename(columns=predef_cal["renames"])
 
         for datetime_col in predef_cal["datetime_cols"]:
             df[datetime_col] = pd.to_datetime(df[datetime_col])
@@ -332,27 +329,24 @@ class Calendars:
 
         return self._most_active_qy
 
-    def _get_startdatetime_operators(self, start=None, end=None) -> CalendarQuery:
-        """
-        Get startdatetime operands for start/end dates.
-        If no dates passed, defaults to internal date set on initialization.
-        """
+    def _date_range(self, start, end):
+        """Use the calendar's configured boundaries for omitted dates."""
         _start = self._parse_date_param(start)
         _end = self._parse_date_param(end)
         if (start and not end) or (end and not start):
             warnings.warn(
                 "When providing custom `start` and `end` parameters, you may want to specify both, to avoid unexpected behaviour.",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=3,
             )
+        return _start or self._start, _end or self._end
 
-        return CalendarQuery(
-            "and",
-            [
-                CalendarQuery("gte", ["startdatetime", _start or self._start]),
-                CalendarQuery("lte", ["startdatetime", _end or self._end]),
-            ],
-        )
+    def _get_startdatetime_operators(self, start, end):
+        start, end = self._date_range(start, end)
+        return [
+            CalendarQuery("gte", ["startdatetime", start]),
+            CalendarQuery("lte", ["startdatetime", end]),
+        ]
 
     ### Manual getter functions:
 
@@ -382,15 +376,6 @@ class Calendars:
         :param force: if True, will re-query even if cache already exists
         :return: DataFrame with earnings calendar
         """
-        _start = self._parse_date_param(start)
-        _end = self._parse_date_param(end)
-        if (start and not end) or (end and not start):
-            warnings.warn(
-                "When providing custom `start` and `end` parameters, you may want to specify both, to avoid unexpected behaviour.",
-                UserWarning,
-                stacklevel=2,
-            )
-
         query = CalendarQuery(
             "and",
             [
@@ -402,8 +387,7 @@ class Calendars:
                         CalendarQuery("eq", ["eventtype", "ERA"]),
                     ],
                 ),
-                CalendarQuery("gte", ["startdatetime", _start or self._start]),
-                CalendarQuery("lte", ["startdatetime", _end or self._end]),
+                *self._get_startdatetime_operators(start, end),
             ],
         )
 
@@ -443,22 +427,11 @@ class Calendars:
         :param force: if True, will re-query even if cache already exists
         :return: DataFrame with IPOs calendar
         """
-        _start = self._parse_date_param(start)
-        _end = self._parse_date_param(end)
-        if (start and not end) or (end and not start):
-            warnings.warn(
-                "When providing custom `start` and `end` parameters, you may want to specify both, to avoid unexpected behaviour.",
-                UserWarning,
-                stacklevel=2,
-            )
-
+        start, end = self._date_range(start, end)
         query = CalendarQuery(
             "or",
-            [
-                CalendarQuery("gtelt", ["startdatetime", _start or self._start, _end or self._end]),
-                CalendarQuery("gtelt", ["filingdate", _start or self._start, _end or self._end]),
-                CalendarQuery("gtelt", ["amendeddate", _start or self._start, _end or self._end]),
-            ],
+            [CalendarQuery("gtelt", [field, start, end])
+             for field in ("startdatetime", "filingdate", "amendeddate")],
         )
 
         return self._get_data(
@@ -487,7 +460,7 @@ class Calendars:
         """
         return self._get_data(
             calendar_type="economic_event",
-            query=self._get_startdatetime_operators(start, end),
+            query=CalendarQuery("and", self._get_startdatetime_operators(start, end)),
             limit=limit,
             offset=offset,
             force=force,
@@ -511,7 +484,7 @@ class Calendars:
         """
         return self._get_data(
             calendar_type="splits",
-            query=self._get_startdatetime_operators(start, end),
+            query=CalendarQuery("and", self._get_startdatetime_operators(start, end)),
             limit=limit,
             offset=offset,
             force=force,
