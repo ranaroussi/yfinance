@@ -1,11 +1,10 @@
 import datetime as dt
-import json as _json
 from enum import Enum
 
 from ..config import YfConfig
 from ..const import _QUERY1_URL_
-from ..data import utils, YfData
-from ..exceptions import YFDataException
+from .. import utils
+from ..data import YfData, _decode_json
 
 
 class MarketRegion(str, Enum):
@@ -45,16 +44,9 @@ class Market:
         self._summary = None
 
     def _fetch_json(self, url, params):
-        data = self._data.cache_get(url=url, params=params, timeout=self.timeout)
-        if data is None or "Will be right back" in data.text:
-            raise YFDataException("*** YAHOO! FINANCE IS CURRENTLY DOWN! ***")
-        try:
-            return data.json()
-        except _json.JSONDecodeError:
-            if not YfConfig.debug.hide_exceptions:
-                raise
-            self._logger.error(f"{self.market}: Failed to retrieve market data and received faulty data.")
-            return {}
+        response = self._data.cache_get(url=url, params=params, timeout=self.timeout)
+        return _decode_json(response, self._logger,
+                            f"{self.market}: Failed to retrieve market data and received faulty data.", default={})
         
     def _parse_data(self):
         # Fetch both to ensure they are at the same time

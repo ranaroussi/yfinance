@@ -689,7 +689,6 @@ class TestPriceRepair(unittest.TestCase):
             dat = yf.Ticker(tkr, session=self.session)
             hist = dat._lazy_load_price_history()
             hist.history(period='1mo')  # init metadata for currency
-            currency = hist._history_metadata['currency']
             tz = hist._history_metadata['exchangeTimezoneName']
 
             fp = os.path.join(self.dp, "data", tkr.replace('.','-') + '-' + interval + "-no-bad-divs.csv")
@@ -698,7 +697,7 @@ class TestPriceRepair(unittest.TestCase):
             df = _pd.read_csv(fp, index_col='Datetime')
             df.index = _pd.to_datetime(df.index, utc=True).tz_convert(tz)
 
-            repaired_df = hist._fix_bad_div_adjust(df, interval, prepost, currency)
+            repaired_df = hist._fix_bad_div_adjust(df, interval, prepost)
 
             try:
                 c = 'Dividends'
@@ -728,7 +727,6 @@ class TestPriceRepair(unittest.TestCase):
             dat = yf.Ticker(tkr, session=self.session)
             hist = dat._lazy_load_price_history()
             hist.history(period='1mo')  # init metadata for currency
-            currency = hist._history_metadata['currency']
             tz = hist._history_metadata['exchangeTimezoneName']
 
             fp = os.path.join(self.dp, "data", tkr.replace('.','-') + '-' + interval + "-bad-div.csv")
@@ -740,7 +738,7 @@ class TestPriceRepair(unittest.TestCase):
             correct_df = _pd.read_csv(fp, index_col='Datetime')
             correct_df.index = _pd.to_datetime(correct_df.index, utc=True).tz_convert(tz)
 
-            repaired_df = hist._fix_bad_div_adjust(df_bad, interval, prepost=False, currency=currency)
+            repaired_df = hist._fix_bad_div_adjust(df_bad, interval, prepost=False)
 
             c = 'Dividends'
             f_close = _np.isclose(repaired_df[c].to_numpy(), correct_df[c].to_numpy(), rtol=1e-12, equal_nan=True)

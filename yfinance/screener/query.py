@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 import numbers
-from typing import List, Union, Dict, TypeVar, Literal
+from typing import List, Union, Dict, Literal
 
 from yfinance.const import EQUITY_SCREENER_EQ_MAP, EQUITY_SCREENER_FIELDS
 from yfinance.const import FUND_SCREENER_EQ_MAP, FUND_SCREENER_FIELDS
@@ -8,12 +8,11 @@ from yfinance.const import ETF_SCREENER_EQ_MAP, ETF_SCREENER_FIELDS
 from yfinance.exceptions import YFNotImplementedError
 from ..utils import dynamic_docstring, generate_list_table_from_dict_universal
 
-T = TypeVar('T', bound=Union[str, numbers.Real])
-
 Operator = Literal['eq', 'is-in', 'btwn', 'gt', 'lt', 'gte', 'lte', 'and', 'or']
+_Operands = Union[List['QueryBase'], List[str], List[numbers.Real]]
 
 class QueryBase(ABC):
-    def __init__(self, operator: Operator, operand: Union[ List['QueryBase'], List[str], List[numbers.Real] ]):
+    def __init__(self, operator: Operator, operand: Union[List['QueryBase'], List[str], List[numbers.Real]]):
         operator = operator.upper()
 
         if not isinstance(operand, list):
@@ -21,17 +20,13 @@ class QueryBase(ABC):
         if len(operand) <= 0:
             raise ValueError('Invalid field for EquityQuery')
             
-        if operator == 'IS-IN':
-            self._validate_isin_operand(operand)
-        elif operator in {'OR','AND'}: 
+        if operator in {'EQ', 'IS-IN'}:
+            self._validate_eq_operand(operator, operand)
+        elif operator in {'OR', 'AND'}:
             self._validate_or_and_operand(operand)
-        elif operator == 'EQ': 
-            self._validate_eq_operand(operand)
-        elif operator == 'BTWN': 
-            self._validate_btwn_operand(operand)
-        elif operator in {'GT','LT','GTE','LTE'}: 
-            self._validate_gt_lt(operand)
-        else: 
+        elif operator in {'BTWN', 'GT', 'LT', 'GTE', 'LTE'}:
+            self._validate_comparison(operator, operand)
+        else:
             raise ValueError('Invalid Operator Value')
 
         self.operator = operator
@@ -47,60 +42,43 @@ class QueryBase(ABC):
     def valid_values(self) -> Dict:
         raise YFNotImplementedError('valid_values() needs to be implemented by child')
 
-    def _validate_or_and_operand(self, operand: List['QueryBase']) -> None:
+    def _validate_or_and_operand(self, operand: _Operands) -> None:
         if len(operand) <= 1: 
             raise ValueError('Operand must be length longer than 1')
         if all(isinstance(e, QueryBase) for e in operand) is False: 
             raise TypeError(f'Operand must be type {type(self)} for OR/AND')
 
-    def _validate_eq_operand(self, operand: List[Union[str, numbers.Real]]) -> None:
-        if len(operand) != 2:
+    def _validate_field(self, field, operator):
+        if not any(field in fields for fields in self.valid_fields.values()):
+            if operator == 'BTWN':
+                raise ValueError(f'Invalid field for {type(self)}')
+            raise ValueError(f'Invalid field for {type(self)} "{field}"')
+
+    def _validate_eq_operand(self, operator, operand: _Operands) -> None:
+        if operator == 'EQ' and len(operand) != 2:
             raise ValueError('Operand must be length 2 for EQ')
-        
-        if  not any(operand[0] in fields_by_type for fields_by_type in self.valid_fields.values()):
-            raise ValueError(f'Invalid field for {type(self)} "{operand[0]}"')
-        if operand[0] in self.valid_values:
-            vv = self.valid_values[operand[0]]
-            if isinstance(vv, dict):
-                # this data structure is slightly different to generate better docs, 
-                # need to unpack here.
-                vv = set().union(*[e for e in vv.values()])
-            if operand[1] not in vv:
-                raise ValueError(f'Invalid EQ value "{operand[1]}"')
-    
-    def _validate_btwn_operand(self, operand: List[Union[str, numbers.Real]]) -> None:
-        if len(operand) != 3: 
-            raise ValueError('Operand must be length 3 for BTWN')
-        if  not any(operand[0] in fields_by_type for fields_by_type in self.valid_fields.values()):
-            raise ValueError(f'Invalid field for {type(self)}')
-        if isinstance(operand[1], numbers.Real) is False:
-            raise TypeError('Invalid comparison type for BTWN')
-        if isinstance(operand[2], numbers.Real) is False:
-            raise TypeError('Invalid comparison type for BTWN')
-
-    def _validate_gt_lt(self, operand: List[Union[str, numbers.Real]]) -> None:
-        if len(operand) != 2:
-            raise ValueError('Operand must be length 2 for GT/LT')
-        if  not any(operand[0] in fields_by_type for fields_by_type in self.valid_fields.values()):
-            raise ValueError(f'Invalid field for {type(self)} "{operand[0]}"')
-        if isinstance(operand[1], numbers.Real) is False:
-            raise TypeError('Invalid comparison type for GT/LT')
-
-    def _validate_isin_operand(self, operand: List['QueryBase']) -> None:
-        if len(operand) < 2:
+        if operator == 'IS-IN' and len(operand) < 2:
             raise ValueError('Operand must be length 2+ for IS-IN')
-        
-        if  not any(operand[0] in fields_by_type for fields_by_type in self.valid_fields.values()):
-            raise ValueError(f'Invalid field for {type(self)} "{operand[0]}"')
-        if operand[0] in self.valid_values:
-            vv = self.valid_values[operand[0]]
-            if isinstance(vv, dict):
-                # this data structure is slightly different to generate better docs, 
-                # need to unpack here.
-                vv = set().union(*[e for e in vv.values()])
+
+        field = operand[0]
+        self._validate_field(field, operator)
+        if field in self.valid_values:
+            values = self.valid_values[field]
+            if isinstance(values, dict):
+                # Some fields group values by category for the generated docs.
+                values = set().union(*values.values())
             for i in range(1, len(operand)):
-                if operand[i] not in vv:
+                if operand[i] not in values:
                     raise ValueError(f'Invalid EQ value "{operand[i]}"')
+
+    def _validate_comparison(self, operator, operand: _Operands) -> None:
+        length, label = (3, 'BTWN') if operator == 'BTWN' else (2, 'GT/LT')
+        if len(operand) != length:
+            raise ValueError(f'Operand must be length {length} for {label}')
+        self._validate_field(operand[0], operator)
+        for i in range(1, length):
+            if not isinstance(operand[i], numbers.Real):
+                raise TypeError(f'Invalid comparison type for {label}')
 
     def to_dict(self) -> Dict:
         op = self.operator
@@ -124,21 +102,13 @@ class QueryBase(ABC):
         indent_str = "  " * indent
         class_name = self.__class__.__name__
 
-        if isinstance(self.operands, list):
-            # For list operands, check if they contain any QueryBase objects
-            if any(isinstance(op, QueryBase) for op in self.operands):
-                # If there are nested queries, format them with newlines
-                operands_str = ",\n".join(
-                    f"{indent_str}  {op.__repr__(indent + 1) if isinstance(op, QueryBase) else repr(op)}"
-                    for op in self.operands
-                )
-                return f"{class_name}({self.operator}, [\n{operands_str}\n{indent_str}])"
-            else:
-                # For lists of simple types, keep them on one line
-                return f"{class_name}({self.operator}, {repr(self.operands)})"
-        else:
-            # Handle single operand
-            return f"{class_name}({self.operator}, {repr(self.operands)})"
+        if any(isinstance(op, QueryBase) for op in self.operands):
+            operands_str = ",\n".join(
+                f"{indent_str}  {op.__repr__(indent + 1) if isinstance(op, QueryBase) else repr(op)}"
+                for op in self.operands
+            )
+            return f"{class_name}({self.operator}, [\n{operands_str}\n{indent_str}])"
+        return f"{class_name}({self.operator}, {repr(self.operands)})"
 
     def __str__(self) -> str:
         return self.__repr__()

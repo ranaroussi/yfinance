@@ -16,24 +16,21 @@ import os
 
 from . import utils
 
-_DISABLE = os.environ.get("YF_DISABLE_CURL_CFFI", "").lower() in ("1", "true", "yes")
 
-if not _DISABLE:
-    try:
-        from curl_cffi import requests as _curl_backend
-        _backend = _curl_backend
-        HAS_CURL_CFFI = True
-    except ImportError:
-        import requests as _requests_backend
-        _backend = _requests_backend
-        HAS_CURL_CFFI = False
-else:
-    import requests as _requests_backend
-    _backend = _requests_backend
-    HAS_CURL_CFFI = False
+def _select_backend():
+    if os.environ.get("YF_DISABLE_CURL_CFFI", "").lower() not in ("1", "true", "yes"):
+        try:
+            from curl_cffi import requests as curl_requests
+            return curl_requests, True
+        except ImportError:
+            pass
 
-requests = _backend
-HTTPError = _backend.exceptions.HTTPError
+    import requests
+    return requests, False
+
+
+requests, HAS_CURL_CFFI = _select_backend()
+HTTPError = requests.exceptions.HTTPError
 
 _FALLBACK_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -45,7 +42,7 @@ _fallback_warned = False
 
 def _warn_once_on_fallback():
     global _fallback_warned
-    if HAS_CURL_CFFI or _fallback_warned:
+    if _fallback_warned:
         return
     _fallback_warned = True
     utils.get_yf_logger().warning(
@@ -58,9 +55,9 @@ def _warn_once_on_fallback():
 def new_session():
     """Create a default Session for the active backend."""
     if HAS_CURL_CFFI:
-        return _backend.Session(impersonate="chrome")
+        return requests.Session(impersonate="chrome")
     _warn_once_on_fallback()
-    s = _backend.Session()
+    s = requests.Session()
     s.headers.update({
         "User-Agent": _FALLBACK_USER_AGENT,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -97,5 +94,4 @@ def _supported_session_classes() -> tuple:
 
 def is_supported_session(obj) -> bool:
     """True if ``obj`` is a Session from either supported backend."""
-    classes = _supported_session_classes()
-    return bool(classes) and isinstance(obj, classes)
+    return isinstance(obj, _supported_session_classes())

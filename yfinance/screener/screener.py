@@ -15,8 +15,8 @@ from .query import QueryBase, EquityQuery, FundQuery, ETFQuery
 _SCREENER_URL_ = f"{_QUERY1_URL_}/v1/finance/screener"
 _PREDEFINED_URL_ = f"{_SCREENER_URL_}/predefined/saved"
 
-PREDEFINED_SCREENER_BODY_DEFAULTS = {
-    "offset":0, "count":25, "userId":"","userIdType":"guid"
+_CUSTOM_DEFAULTS = {
+    'offset': 0, 'count': 25, 'sortField': 'ticker', 'sortAsc': False, 'userId': "", 'userIdType': "guid"
 }
 
 PREDEFINED_SCREENER_QUERIES = {
@@ -123,17 +123,8 @@ def screen(query: Union[str, EquityQuery, FundQuery, ETFQuery],
 
     _data = YfData(session=session)
 
-    # Only use defaults when user NOT give a predefined, because
-    # Yahoo's predefined endpoint auto-applies defaults. Also,
-    # that endpoint might be ignoring these fields.
-    defaults = {
-        'offset': 0,
-        'count': 25,
-        'sortField': 'ticker',
-        'sortAsc': False,
-        'userId': "",
-        'userIdType': "guid"
-    }
+    # Yahoo auto-applies defaults for predefined queries.
+    predefined = isinstance(query, str)
 
     if count is not None and count > 250:
         raise ValueError("Yahoo limits query count to 250, reduce count.")
@@ -141,7 +132,7 @@ def screen(query: Union[str, EquityQuery, FundQuery, ETFQuery],
     if size is not None and size > 250:
         raise ValueError("Yahoo limits query size to 250, reduce size.")
 
-    if offset is not None and isinstance(query, str):
+    if offset is not None and predefined:
         # offset ignored by predefined API so switch to other API
         post_query = PREDEFINED_SCREENER_QUERIES[query]
         query = post_query['query']
@@ -153,24 +144,15 @@ def screen(query: Union[str, EquityQuery, FundQuery, ETFQuery],
         # other API takes size, not count
         if size is None:
             size, count = count, None
-        # and don't use defaults
-        defaults = {}
 
     fields = {'offset': offset, 'count': count, "size": size, 'sortField': sortField, 'sortAsc': sortAsc, 'userId': userId, 'userIdType': userIdType}
 
     params_dict = {"corsDomain": "finance.yahoo.com", "formatted": "false", "lang": "en-US", "region": "US"}
 
-    post_query = None
     if isinstance(query, str):
-        # post_query = PREDEFINED_SCREENER_QUERIES[query]
-        # Switch to Yahoo's predefined endpoint
-
         if size is not None:
             warnings.warn("Screen 'size' argument is deprecated for predefined screens, set 'count' instead.", DeprecationWarning, stacklevel=2)
-            count = size
-            size = None
-            fields['count'] = fields['size']
-            del fields['size']
+            fields['count'] = fields.pop('size')
 
         params_dict['scrIds'] = query
         for k,v in fields.items():
@@ -185,35 +167,23 @@ def screen(query: Union[str, EquityQuery, FundQuery, ETFQuery],
             raise
         return resp.json()["finance"]["result"][0]
 
-    elif isinstance(query, QueryBase):
-        # Prepare other fields
-        for k in defaults:
-            if k not in fields or fields[k] is None:
-                fields[k] = defaults[k]
-        fields['sortType'] = 'ASC' if fields['sortAsc'] else 'DESC'
-        del fields['sortAsc']
-
-        post_query = fields
-        post_query['query'] = query
-
-    else:
+    if not isinstance(query, QueryBase):
         raise ValueError(f'Query must be type str or QueryBase, not "{type(query)}"')
 
-    if query is None:
-        raise ValueError('No query provided')
+    if not predefined:
+        for key, default in _CUSTOM_DEFAULTS.items():
+            if fields[key] is None:
+                fields[key] = default
+    fields['sortType'] = 'ASC' if fields.pop('sortAsc') else 'DESC'
+    fields['query'] = query.to_dict()
+    if isinstance(query, EquityQuery):
+        fields['quoteType'] = 'EQUITY'
+    elif isinstance(query, FundQuery):
+        fields['quoteType'] = 'MUTUALFUND'
+    elif isinstance(query, ETFQuery):
+        fields['quoteType'] = 'ETF'
 
-    if isinstance(post_query['query'], EqyQy):
-        post_query['quoteType'] = 'EQUITY'
-    elif isinstance(post_query['query'], FndQy):
-        post_query['quoteType'] = 'MUTUALFUND'
-    elif isinstance(post_query['query'], EtfQy):
-        post_query['quoteType'] = 'ETF'
-    post_query['query'] = post_query['query'].to_dict()
-    data = dumps(post_query, separators=(",", ":"), ensure_ascii=False)
-
-    # Fetch
-    response = _data.post(_SCREENER_URL_, 
-                            data=data, 
-                            params=params_dict)
+    data = dumps(fields, separators=(",", ":"), ensure_ascii=False)
+    response = _data.post(_SCREENER_URL_, data=data, params=params_dict)
     response.raise_for_status()
     return response.json()['finance']['result'][0]

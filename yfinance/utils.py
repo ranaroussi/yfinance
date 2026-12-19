@@ -24,13 +24,10 @@ from __future__ import print_function
 import datetime as _datetime
 import importlib.util
 import logging
-import re
 import re as _re
 import sys as _sys
 import threading
 from functools import wraps
-from inspect import getmembers
-from types import FunctionType
 from typing import List, Optional
 import warnings
 
@@ -63,7 +60,7 @@ except ImportError:
         def __delitem__(self, *args, **kwargs):
             raise TypeError(f"'{type(self).__name__}' object doesn't support item deletion")
 
-        def _readonly(self, *args, **kwargs):
+        def _readonly(self, *_args, **_kwargs):
             raise AttributeError(f"'{type(self).__name__}' object is read-only")
 
         pop = _readonly  # type: ignore[assignment]
@@ -71,16 +68,6 @@ except ImportError:
         clear = _readonly  # type: ignore[assignment]
         update = _readonly  # type: ignore[assignment]
         setdefault = _readonly  # type: ignore[assignment]
-
-
-# From https://stackoverflow.com/a/59128615
-def attributes(obj):
-    disallowed_names = {
-        name for name, value in getmembers(type(obj))
-        if isinstance(value, FunctionType)}
-    return {
-        name: getattr(obj, name) for name in dir(obj)
-        if name[0] != '_' and name not in disallowed_names and hasattr(obj, name)}
 
 
 # Logging
@@ -209,7 +196,6 @@ def _enable_debug_mode():
             formatter = MultiLineFormatter(fmt='%(levelname)-8s %(message)s')
             h.setFormatter(formatter)
             yf_logger.addHandler(h)
-        yf_logger = get_indented_logger()
         yf_log_indented = True
 
 
@@ -217,8 +203,7 @@ def _disable_debug_mode():
     global yf_logger
     global yf_log_indented
     if yf_log_indented:
-        yf_logger = logging.getLogger('yfinance')
-        yf_logger.setLevel(logging.NOTSET)
+        logging.getLogger('yfinance').setLevel(logging.NOTSET)
         yf_logger = None
         yf_log_indented = False
 
@@ -228,7 +213,7 @@ def is_isin(string):
 
 
 def get_all_by_isin(isin):
-    if not (is_isin(isin)):
+    if not is_isin(isin):
         raise ValueError("Invalid ISIN number")
 
     # Deferred this to prevent circular imports
@@ -277,130 +262,6 @@ def empty_df(index=None):
     return empty
 
 
-def empty_earnings_dates_df():
-    empty = _pd.DataFrame(
-        columns=["Symbol", "Company", "Earnings Date",
-                 "EPS Estimate", "Reported EPS", "Surprise(%)"])
-    return empty
-
-
-def build_template(data):
-    """
-    build_template returns the details required to rebuild any of the yahoo finance financial statements in the same order as the yahoo finance webpage. The function is built to be used on the "FinancialTemplateStore" json which appears in any one of the three yahoo finance webpages: "/financials", "/cash-flow" and "/balance-sheet".
-
-    Returns:
-        - template_annual_order: The order that annual figures should be listed in.
-        - template_ttm_order: The order that TTM (Trailing Twelve Month) figures should be listed in.
-        - template_order: The order that quarterlies should be in (note that quarterlies have no pre-fix - hence why this is required).
-        - level_detail: The level of each individual line item. E.g. for the "/financials" webpage, "Total Revenue" is a level 0 item and is the summation of "Operating Revenue" and "Excise Taxes" which are level 1 items.
-
-    """
-    template_ttm_order = []  # Save the TTM (Trailing Twelve Months) ordering to an object.
-    template_annual_order = []  # Save the annual ordering to an object.
-    template_order = []  # Save the ordering to an object (this can be utilized for quarterlies)
-    level_detail = []  # Record the level of each line item of the income statement ("Operating Revenue" and "Excise Taxes" sum to return "Total Revenue" we need to keep track of this)
-
-    def traverse(node, level):
-        """
-        A recursive function that visits a node and its children.
-
-        Args:
-            node: The current node in the data structure.
-            level: The depth of the current node in the data structure.
-        """
-        if level > 5:  # Stop when level is above 5
-            return
-        template_ttm_order.append(f"trailing{node['key']}")
-        template_annual_order.append(f"annual{node['key']}")
-        template_order.append(f"{node['key']}")
-        level_detail.append(level)
-        if 'children' in node:  # Check if the node has children
-            for child in node['children']:  # If yes, traverse each child
-                traverse(child, level + 1)  # Increment the level by 1 for each child
-
-    for key in data['template']:  # Loop through the data
-        traverse(key, 0)  # Call the traverse function with initial level being 0
-
-    return template_ttm_order, template_annual_order, template_order, level_detail
-
-
-def retrieve_financial_details(data):
-    """
-    retrieve_financial_details returns all of the available financial details under the
-    "QuoteTimeSeriesStore" for any of the following three yahoo finance webpages:
-    "/financials", "/cash-flow" and "/balance-sheet".
-
-    Returns:
-        - TTM_dicts: A dictionary full of all of the available Trailing Twelve Month figures, this can easily be converted to a pandas dataframe.
-        - Annual_dicts: A dictionary full of all of the available Annual figures, this can easily be converted to a pandas dataframe.
-    """
-    TTM_dicts = []  # Save a dictionary object to store the TTM financials.
-    Annual_dicts = []  # Save a dictionary object to store the Annual financials.
-
-    for key, timeseries in data.get('timeSeries', {}).items():  # Loop through the time series data to grab the key financial figures.
-        try:
-            if timeseries:
-                time_series_dict = {'index': key}
-                for each in timeseries:  # Loop through the years
-                    if not each:
-                        continue
-                    time_series_dict[each.get('asOfDate')] = each.get('reportedValue')
-                if 'trailing' in key:
-                    TTM_dicts.append(time_series_dict)
-                elif 'annual' in key:
-                    Annual_dicts.append(time_series_dict)
-        except KeyError as e:
-            print(f"An error occurred while processing the key: {e}")
-    return TTM_dicts, Annual_dicts
-
-
-def format_annual_financial_statement(level_detail, annual_dicts, annual_order, ttm_dicts=None, ttm_order=None):
-    """
-    format_annual_financial_statement formats any annual financial statement
-
-    Returns:
-        - _statement: A fully formatted annual financial statement in pandas dataframe.
-    """
-    Annual = _pd.DataFrame.from_dict(annual_dicts).set_index("index")
-    Annual = Annual.reindex(annual_order)
-    Annual.index = Annual.index.str.replace(r'annual', '')
-
-    # Note: balance sheet is the only financial statement with no ttm detail
-    if ttm_dicts and ttm_order:
-        TTM = _pd.DataFrame.from_dict(ttm_dicts).set_index("index").reindex(ttm_order)
-        # Add 'TTM' prefix to all column names, so if combined we can tell
-        # the difference between actuals and TTM (similar to yahoo finance).
-        TTM.columns = ['TTM ' + str(col) for col in TTM.columns]
-        TTM.index = TTM.index.str.replace(r'trailing', '')
-        _statement = Annual.merge(TTM, left_index=True, right_index=True)
-    else:
-        _statement = Annual
-
-    _statement.index = camel2title(_statement.T.index)
-    _statement['level_detail'] = level_detail
-    _statement = _statement.set_index([_statement.index, 'level_detail'])
-    _statement = _statement[sorted(_statement.columns, reverse=True)]
-    _statement = _statement.dropna(how='all')
-    return _statement
-
-
-def format_quarterly_financial_statement(_statement, level_detail, order):
-    """
-    format_quarterly_financial_statements formats any quarterly financial statement
-
-    Returns:
-        - _statement: A fully formatted quarterly financial statement in pandas dataframe.
-    """
-    _statement = _statement.reindex(order)
-    _statement.index = camel2title(_statement.T)
-    _statement['level_detail'] = level_detail
-    _statement = _statement.set_index([_statement.index, 'level_detail'])
-    _statement = _statement[sorted(_statement.columns, reverse=True)]
-    _statement = _statement.dropna(how='all')
-    _statement.columns = _pd.to_datetime(_statement.columns).date
-    return _statement
-
-
 def camel2title(strings: List[str], sep: str = ' ', acronyms: Optional[List[str]] = None) -> List[str]:
     if isinstance(strings, str) or not hasattr(strings, '__iter__'):
         raise TypeError("camel2title() 'strings' argument must be iterable of strings")
@@ -416,9 +277,9 @@ def camel2title(strings: List[str], sep: str = ' ', acronyms: Optional[List[str]
         # Permit some exceptions, I don't understand why they get escaped
         raise ValueError(f"camel2title() 'sep' argument = '{sep}' cannot be special character")
 
+    pat = "([a-z])([A-Z])"
+    rep = rf"\g<1>{sep}\g<2>"
     if acronyms is None:
-        pat = "([a-z])([A-Z])"
-        rep = rf"\g<1>{sep}\g<2>"
         return [_re.sub(pat, rep, s).title() for s in strings]
 
     # Handling acronyms requires more care. Assumes Yahoo returns acronym strings upper-case
@@ -429,27 +290,21 @@ def camel2title(strings: List[str], sep: str = ' ', acronyms: Optional[List[str]
             raise ValueError(f"camel2title() 'acronyms' argument must only contain upper-case, but '{a}' detected")
 
     # Insert 'sep' between lower-then-upper-case
-    pat = "([a-z])([A-Z])"
-    rep = rf"\g<1>{sep}\g<2>"
     strings = [_re.sub(pat, rep, s) for s in strings]
 
     # Insert 'sep' after acronyms
     for a in acronyms:
         pat = f"({a})([A-Z][a-z])"
-        rep = rf"\g<1>{sep}\g<2>"
         strings = [_re.sub(pat, rep, s) for s in strings]
 
     # Apply str.title() to non-acronym words
-    strings = [s.split(sep) for s in strings]
-    strings = [[j.title() if j not in acronyms else j for j in s] for s in strings]
-    strings = [sep.join(s) for s in strings]
-
-    return strings
+    return [sep.join(word if word in acronyms else word.title() for word in s.split(sep))
+            for s in strings]
 
 
 def snake_case_2_camelCase(s):
-    sc = s.split('_')[0] + ''.join(x.title() for x in s.split('_')[1:])
-    return sc
+    first, *rest = s.split('_')
+    return first + ''.join(x.title() for x in rest)
 
 
 def _parse_user_dt(dt, exchange_tz=_tz.utc):
@@ -484,15 +339,13 @@ def _interval_to_timedelta(interval):
         return relativedelta(months=int(interval[:-2]))
     elif interval[-1] == "y":
         return relativedelta(years=int(interval[:-1]))
-    elif interval[-1] == "m":
+    elif interval[-1] in ("m", "h"):
         # Minute intervals e.g. "1m", "30m", "90m". Pass the value and an
         # explicit unit rather than a keyword like minutes=, because on
         # pandas 2.x + numpy>=2.5 even the keyword form emits the
         # "'generic' unit for NumPy timedelta is deprecated" warning; only
         # the (value, unit=...) form is silent.
-        return _pd.Timedelta(int(interval[:-1]), unit="m")
-    elif interval[-1] == "h":
-        return _pd.Timedelta(int(interval[:-1]), unit="h")
+        return _pd.Timedelta(int(interval[:-1]), unit=interval[-1])
     else:
         return _pd.Timedelta(interval)
 
@@ -504,49 +357,30 @@ def is_valid_period_format(period):
 
     # Regex pattern to match valid period formats like '1d', '2wk', '3mo', '1y'
     valid_pattern = r"^[1-9]\d*(d|wk|mo|y)$"
-    return bool(re.match(valid_pattern, period))
+    return bool(_re.match(valid_pattern, period))
+
+
+def _adjust_prices(data, *, adjust_close):
+    ratio = data["Adj Close"] / data["Close"]
+    if adjust_close:
+        ratio = ratio.to_numpy()
+
+    # Recompute the adjusted OHLC columns, even when supplied by the caller.
+    df = data.drop(columns=["Adj Close", "Adj Open", "Adj High", "Adj Low"], errors="ignore")
+    for col in ("Open", "High", "Low"):
+        df[col] = data[col] * ratio
+    if adjust_close:
+        df["Close"] = data["Adj Close"]
+    return df
 
 
 def auto_adjust(data):
-    col_order = data.columns
-    df = data.copy()
-    ratio = (df["Adj Close"] / df["Close"]).to_numpy()
-    df["Adj Open"] = df["Open"] * ratio
-    df["Adj High"] = df["High"] * ratio
-    df["Adj Low"] = df["Low"] * ratio
-
-    df = df.drop(
-        ["Open", "High", "Low", "Close"],
-        axis=1)
-
-    df = df.rename(columns={
-        "Adj Open": "Open", "Adj High": "High",
-        "Adj Low": "Low", "Adj Close": "Close"
-    })
-
-    return df[[c for c in col_order if c in df.columns]]
+    return _adjust_prices(data, adjust_close=True)
 
 
 def back_adjust(data):
     """ back-adjusted data to mimic true historical prices """
-
-    col_order = data.columns
-    df = data.copy()
-    ratio = df["Adj Close"] / df["Close"]
-    df["Adj Open"] = df["Open"] * ratio
-    df["Adj High"] = df["High"] * ratio
-    df["Adj Low"] = df["Low"] * ratio
-
-    df = df.drop(
-        ["Open", "High", "Low", "Adj Close"],
-        axis=1)
-
-    df = df.rename(columns={
-        "Adj Open": "Open", "Adj High": "High",
-        "Adj Low": "Low"
-    })
-
-    return df[[c for c in col_order if c in df.columns]]
+    return _adjust_prices(data, adjust_close=False)
 
 
 def parse_quotes(data):
@@ -570,57 +404,37 @@ def parse_quotes(data):
                             "Volume": volumes})
     quotes.index = _pd.to_datetime(timestamps, unit="s")
     quotes = quotes.sort_index()
-    for c in ['Open', 'High', 'Low', 'Close', 'Adj Close']:
+    for c in const._PRICE_COLNAMES_:
         if not is_float_dtype(quotes[c].dtype):
             # Only seen when Adj Close contains Infinity.
             quotes[c] = quotes[c].astype('float')
     return quotes
 
 
+def _parse_action(events, key: str, column: str) -> _pd.DataFrame:
+    if key not in events or not len(events[key]):
+        return _pd.DataFrame(columns=_pd.Index([column]), index=_pd.DatetimeIndex([]))
+
+    df = _pd.DataFrame(list(events[key].values())).set_index("date")
+    df.index = _pd.to_datetime(df.index, unit="s")
+    df = df.sort_index()
+    if key == "splits":
+        df[column] = df["numerator"] / df["denominator"]
+        return df.loc[:, [column]]
+    if key == "capitalGains":
+        df.columns = [column]
+        return df
+
+    if 'currency' in df.columns and (df['currency'] == '').all():
+        df = df.drop(columns='currency')
+    return df.rename(columns={'amount': column})
+
+
 def parse_actions(data):
-    dividends = None
-    capital_gains = None
-    splits = None
-
-    if "events" in data:
-        if "dividends" in data["events"] and len(data["events"]['dividends']) > 0:
-            dividends = _pd.DataFrame(
-                data=list(data["events"]["dividends"].values()))
-            dividends = dividends.set_index("date")
-            dividends.index = _pd.to_datetime(dividends.index, unit="s")
-            dividends = dividends.sort_index()
-            if 'currency' in dividends.columns and (dividends['currency'] == '').all():
-                # Currency column useless, drop it.
-                dividends = dividends.drop('currency', axis=1)
-            dividends = dividends.rename(columns={'amount': 'Dividends'})
-
-        if "capitalGains" in data["events"] and len(data["events"]['capitalGains']) > 0:
-            capital_gains = _pd.DataFrame(
-                data=list(data["events"]["capitalGains"].values()))
-            capital_gains = capital_gains.set_index("date")
-            capital_gains.index = _pd.to_datetime(capital_gains.index, unit="s")
-            capital_gains = capital_gains.sort_index()
-            capital_gains.columns = ["Capital Gains"]
-
-        if "splits" in data["events"] and len(data["events"]['splits']) > 0:
-            splits = _pd.DataFrame(
-                data=list(data["events"]["splits"].values()))
-            splits = splits.set_index("date")
-            splits.index = _pd.to_datetime(splits.index, unit="s")
-            splits = splits.sort_index()
-            splits["Stock Splits"] = splits["numerator"] / splits["denominator"]
-            splits = splits[["Stock Splits"]]
-
-    if dividends is None:
-        dividends = _pd.DataFrame(
-            columns=["Dividends"], index=_pd.DatetimeIndex([]))
-    if capital_gains is None:
-        capital_gains = _pd.DataFrame(
-            columns=["Capital Gains"], index=_pd.DatetimeIndex([]))
-    if splits is None:
-        splits = _pd.DataFrame(
-            columns=["Stock Splits"], index=_pd.DatetimeIndex([]))
-
+    events = data.get("events", {})
+    dividends = _parse_action(events, "dividends", "Dividends")
+    capital_gains = _parse_action(events, "capitalGains", "Capital Gains")
+    splits = _parse_action(events, "splits", "Stock Splits")
     return dividends, splits, capital_gains
 
 
@@ -660,13 +474,6 @@ def fix_Yahoo_returning_prepost_unrequested(quotes, interval, tradingPeriods):
     td = _interval_to_timedelta(interval)
     f_drop = f_drop | (quotes.index + td <= quotes["start"])
     if f_drop.any():
-        # When printing report, ignore rows that were already NaNs:
-        # f_na = quotes[["Open","Close"]].isna().all(axis=1)
-        # n_nna = quotes.shape[0] - _np.sum(f_na)
-        # n_drop_nna = _np.sum(f_drop & ~f_na)
-        # quotes_dropped = quotes[f_drop]
-        # if debug and n_drop_nna > 0:
-        #     print(f"Dropping {n_drop_nna}/{n_nna} intervals for falling outside regular trading hours")
         quotes = quotes[~f_drop]
     quotes = quotes.drop(["_date", "start", "end"], axis=1)
     return quotes
@@ -707,6 +514,11 @@ def _dts_in_same_interval(dt1, dt2, interval, *, week_anchor: Optional[_datetime
     else:
         last_rows_same_interval = (dt2 - dt1) < _interval_to_timedelta(interval)
     return last_rows_same_interval
+
+
+def _currency_divisor(currency):
+    # Kuwaiti dinars are divided into 1000 fils, unlike e.g. 100 pence per pound.
+    return 1000 if currency == 'KWF' else 100
 
 
 def fix_Yahoo_returning_live_separate(quotes, interval, tz_exchange, prepost, repair=False, currency=None):
@@ -754,12 +566,7 @@ def fix_Yahoo_returning_live_separate(quotes, interval, tz_exchange, prepost, re
                 if repair:
                     # First, check if one row is ~100x the other. A £/pence mixup on LSE.
                     # Avoid if a stock split near 100
-                    if currency == 'KWF':
-                        # Kuwaiti Dinar divided into 1000 not 100
-                        currency_divide = 1000
-                    else:
-                        currency_divide = 100
-                    # if ss < 75 or ss > 125:
+                    currency_divide = _currency_divisor(currency)
                     if abs(ss/currency_divide-1) > 0.25:
                         ratio = quotes.loc[idx1, const._PRICE_COLNAMES_] / quotes.loc[idx2, const._PRICE_COLNAMES_]
                         if ((ratio/currency_divide-1).abs() < 0.05).all():
@@ -774,15 +581,13 @@ def fix_Yahoo_returning_live_separate(quotes, interval, tz_exchange, prepost, re
                 if _np.isnan(quotes.loc[idx2, "Open"]):
                     quotes.loc[idx2, "Open"] = quotes["Open"].iloc[-1]
                 # Note: nanmax() & nanmin() ignores NaNs, but still need to check not all are NaN to avoid warnings
-                if not _np.isnan(quotes["High"].iloc[-1]):
-                    quotes.loc[idx2, "High"] = _np.nanmax([quotes["High"].iloc[-1], quotes["High"].iloc[-2]])
-                    if "Adj High" in quotes.columns:
-                        quotes.loc[idx2, "Adj High"] = _np.nanmax([quotes["Adj High"].iloc[-1], quotes["Adj High"].iloc[-2]])
-
-                if not _np.isnan(quotes["Low"].iloc[-1]):
-                    quotes.loc[idx2, "Low"] = _np.nanmin([quotes["Low"].iloc[-1], quotes["Low"].iloc[-2]])
-                    if "Adj Low" in quotes.columns:
-                        quotes.loc[idx2, "Adj Low"] = _np.nanmin([quotes["Adj Low"].iloc[-1], quotes["Adj Low"].iloc[-2]])
+                for col, combine in (("High", _np.nanmax), ("Low", _np.nanmin)):
+                    if _np.isnan(quotes[col].iloc[-1]):
+                        continue
+                    quotes.loc[idx2, col] = combine([quotes[col].iloc[-1], quotes[col].iloc[-2]])
+                    adj = f"Adj {col}"
+                    if adj in quotes.columns:
+                        quotes.loc[idx2, adj] = combine([quotes[adj].iloc[-1], quotes[adj].iloc[-2]])
 
                 quotes.loc[idx2, "Close"] = quotes["Close"].iloc[-1]
                 if "Adj Close" in quotes.columns:
@@ -799,6 +604,14 @@ def fix_Yahoo_returning_live_separate(quotes, interval, tz_exchange, prepost, re
     return quotes, dropped_row
 
 
+def _event_indices(prices, events, td):
+    # Each event belongs to the interval starting at the preceding price.
+    # searchsorted already maps events before the first price to -1.
+    indices = _np.searchsorted(prices, events, side='right') - 1
+    indices[events >= prices[-1] + td] = -1
+    return indices
+
+
 def safe_merge_dfs(df_main, df_sub, interval):
     if df_main.empty:
         return df_main
@@ -809,109 +622,59 @@ def safe_merge_dfs(df_main, df_sub, interval):
     df_main = df_main.sort_index()
     intraday = interval.endswith(('m', 'h', 's'))
 
-    td = _interval_to_timedelta(interval)
     if intraday:
-        # On some exchanges the event can occur before market open.
-        # Problem when combining with intraday data.
-        # Solution = use dates, not datetimes, to map/merge.
-        df_main['_date'] = df_main.index.date
-        df_sub['_date'] = df_sub.index.date
-        indices = _np.searchsorted(_np.append(df_main['_date'], [df_main['_date'].iloc[-1]+td]), df_sub['_date'], side='left')
-        df_main = df_main.drop('_date', axis=1)
-        df_sub = df_sub.drop('_date', axis=1)
-    else:
-        indices = _np.searchsorted(_np.append(df_main.index, df_main.index[-1] + td), df_sub.index, side='right')
-        indices -= 1  # Convert from [[i-1], [i]) to [[i], [i+1])
-    # Numpy.searchsorted does not handle out-of-range well, so handle manually:
-    if intraday:
-        for i in range(len(df_sub.index)):
-            dt = df_sub.index[i].date()
-            if dt < df_main.index[0].date() or dt >= df_main.index[-1].date() + _datetime.timedelta(days=1):
-                # Out-of-range
-                indices[i] = -1
-    else:
-        for i in range(len(df_sub.index)):
-            dt = df_sub.index[i]
-            if dt < df_main.index[0] or dt >= df_main.index[-1] + td:
-                # Out-of-range
-                indices[i] = -1
-
-    f_outOfRange = indices == -1
-    if f_outOfRange.any():
-        if intraday:
-            # Discard out-of-range dividends in intraday data, assume user not interested
-            df_sub = df_sub[~f_outOfRange]
+        # An event before market open belongs to the first bar of that date.
+        price_dates = df_main.index.date
+        event_dates = df_sub.index.date
+        in_range = (event_dates >= price_dates[0]) & (event_dates <= price_dates[-1])
+        if not in_range.all():
+            df_sub = df_sub[in_range]
             if df_sub.empty:
                 df_main[data_col] = 0.0
                 return df_main
-
-            # df_sub changed so recalc indices:
-            df_main['_date'] = df_main.index.date
-            df_sub['_date'] = df_sub.index.date
-            indices = _np.searchsorted(_np.append(df_main['_date'], [df_main['_date'].iloc[-1]+td]), df_sub['_date'], side='left')
-            df_main = df_main.drop('_date', axis=1)
-            df_sub = df_sub.drop('_date', axis=1)
-        else:
-            empty_row_data = {**{c:[_np.nan] for c in const._PRICE_COLNAMES_}, 'Volume':[0]}
-            if interval == '1d':
-                # For 1d, add all out-of-range event dates
-                for i in _np.where(f_outOfRange)[0]:
-                    dt = df_sub.index[i]
+            event_dates = event_dates[in_range]
+        indices = _np.searchsorted(price_dates, event_dates, side='left')
+    else:
+        td = _interval_to_timedelta(interval)
+        indices = _event_indices(df_main.index, df_sub.index, td)
+        out_of_range = indices == -1
+        if out_of_range.any():
+            # Daily: include all missing dates. Longer intervals: only add
+            # events in the interval immediately following the last price.
+            dates = df_sub.index[out_of_range]
+            if interval != '1d':
+                start = df_main.index[-1] + td
+                dates = dates[(start <= dates) & (dates < start + td)]
+            if len(dates):
+                for dt in dates:
                     get_yf_logger().debug(f"Adding out-of-range {data_col} @ {dt.date()} in new prices row of NaNs")
-                    empty_row = _pd.DataFrame(data=empty_row_data, index=[dt])
-                    df_main = _pd.concat([df_main, empty_row], sort=True)
-            else:
-                # Else, only add out-of-range event dates if occurring in interval
-                # immediately after last price row
-                last_dt = df_main.index[-1]
-                next_interval_start_dt = last_dt + td
-                next_interval_end_dt = next_interval_start_dt + td
-                for i in _np.where(f_outOfRange)[0]:
-                    dt = df_sub.index[i]
-                    if next_interval_start_dt <= dt < next_interval_end_dt:
-                        get_yf_logger().debug(f"Adding out-of-range {data_col} @ {dt.date()} in new prices row of NaNs")
-                        empty_row = _pd.DataFrame(data=empty_row_data, index=[dt])
-                        df_main = _pd.concat([df_main, empty_row], sort=True)
-            df_main = df_main.sort_index()
+                rows = _pd.DataFrame({**dict.fromkeys(const._PRICE_COLNAMES_, _np.nan), 'Volume': 0},
+                                     index=dates.rename(None))
+                df_main = _pd.concat([df_main, rows], sort=True).sort_index()
+                indices = _event_indices(df_main.index, df_sub.index, td)
+                out_of_range = indices == -1
 
-            # Re-calculate indices
-            indices = _np.searchsorted(_np.append(df_main.index, df_main.index[-1] + td), df_sub.index, side='right')
-            indices -= 1  # Convert from [[i-1], [i]) to [[i], [i+1])
-            # Numpy.searchsorted does not handle out-of-range well, so handle manually:
-            for i in range(len(df_sub.index)):
-                dt = df_sub.index[i]
-                if dt < df_main.index[0] or dt >= df_main.index[-1] + td:
-                    # Out-of-range
-                    indices[i] = -1
-
-    f_outOfRange = indices == -1
-    if f_outOfRange.any():
-        if intraday or interval in ['1d', '1wk']:
-            raise YFException(f"The following '{data_col}' events are out-of-range, did not expect with interval {interval}: {df_sub.index[f_outOfRange]}")
-        get_yf_logger().debug(f'Discarding these {data_col} events:' + '\n' + str(df_sub[f_outOfRange]))
-        df_sub = df_sub[~f_outOfRange].copy()
-        indices = indices[~f_outOfRange]
+            if out_of_range.any():
+                if interval in ['1d', '1wk']:
+                    raise YFException(f"The following '{data_col}' events are out-of-range, did not expect with interval {interval}: {df_sub.index[out_of_range]}")
+                get_yf_logger().debug(f'Discarding these {data_col} events:' + '\n' + str(df_sub[out_of_range]))
+                df_sub = df_sub[~out_of_range].copy()
+                indices = indices[~out_of_range]
 
     def _reindex_events(df, new_index, data_col_name):
-        if len(new_index) == len(set(new_index)):
+        if new_index.is_unique:
             # No duplicates, easy
             df.index = new_index
             return df
 
-        df["_NewIndex"] = new_index
-        # Duplicates present within periods but can aggregate
+        # Duplicates within periods: add distributions, multiply splits.
         if data_col_name in ["Dividends", "Capital Gains"]:
-            # Add
-            df = df.groupby("_NewIndex").sum()
-            df.index.name = None
+            df = df.groupby(new_index).sum()
         elif data_col_name == "Stock Splits":
-            # Product
-            df = df.groupby("_NewIndex").prod()
-            df.index.name = None
+            df = df.groupby(new_index).prod()
         else:
             raise YFException(f"New index contains duplicates but unsure how to aggregate for '{data_col_name}'")
-        if "_NewIndex" in df.columns:
-            df = df.drop("_NewIndex", axis=1)
+        df.index.name = None
         return df
 
     new_index = df_main.index[indices]
@@ -947,20 +710,20 @@ def is_valid_timezone(tz: str) -> bool:
     return True
 
 
+def _trading_periods(periods):
+    df = _pd.DataFrame.from_records(_np.hstack(periods))
+    return df.drop(["timezone", "gmtoffset"], axis=1)
+
+
 def format_history_metadata(md):
-    if not isinstance(md, dict):
-        return md
-    if len(md) == 0:
-        return md
-    elif 'exchangeTimezoneName' not in md.keys():
+    if not isinstance(md, dict) or 'exchangeTimezoneName' not in md:
         return md
 
     tz = md["exchangeTimezoneName"]
 
     for k in ["firstTradeDate", "regularMarketTime"]:
-        if k in md and md[k] is not None:
-            if isinstance(md[k], int):
-                    md[k] = _pd.to_datetime(md[k], unit='s', utc=True).tz_convert(tz)
+        if isinstance(md.get(k), int):
+            md[k] = _pd.to_datetime(md[k], unit='s', utc=True).tz_convert(tz)
 
     if "currentTradingPeriod" in md:
         for m in ["regular", "pre", "post"]:
@@ -973,31 +736,21 @@ def format_history_metadata(md):
 
     if "tradingPeriods" in md:
         tps = md["tradingPeriods"]
-        if tps == {"pre": [], "post": []}:
-            # Ignore
-            pass
-        elif isinstance(tps, (list, dict)):
+        if isinstance(tps, (list, dict)) and tps != {"pre": [], "post": []}:
             if isinstance(tps, list):
                 # Only regular times
-                df = _pd.DataFrame.from_records(_np.hstack(tps))
-                df = df.drop(["timezone", "gmtoffset"], axis=1)
-                df["start"] = _pd.to_datetime(df["start"], unit='s', utc=True).dt.tz_convert(tz)
-                df["end"] = _pd.to_datetime(df["end"], unit='s', utc=True).dt.tz_convert(tz)
-            elif isinstance(tps, dict):
+                df = _trading_periods(tps)
+                cols = ["start", "end"]
+            else:
                 # Includes pre- and post-market
-                pre_df = _pd.DataFrame.from_records(_np.hstack(tps["pre"]))
-                post_df = _pd.DataFrame.from_records(_np.hstack(tps["post"]))
-                regular_df = _pd.DataFrame.from_records(_np.hstack(tps["regular"]))
-
-                pre_df = pre_df.rename(columns={"start": "pre_start", "end": "pre_end"}).drop(["timezone", "gmtoffset"], axis=1)
-                post_df = post_df.rename(columns={"start": "post_start", "end": "post_end"}).drop(["timezone", "gmtoffset"], axis=1)
-                regular_df = regular_df.drop(["timezone", "gmtoffset"], axis=1)
-
+                pre_df = _trading_periods(tps["pre"]).rename(columns={"start": "pre_start", "end": "pre_end"})
+                post_df = _trading_periods(tps["post"]).rename(columns={"start": "post_start", "end": "post_end"})
                 cols = ["pre_start", "pre_end", "start", "end", "post_start", "post_end"]
-                df = regular_df.join(pre_df).join(post_df)
-                for c in cols:
-                    df[c] = _pd.to_datetime(df[c], unit='s', utc=True).dt.tz_convert(tz)
-                df = df[cols]
+                df = _trading_periods(tps["regular"]).join(pre_df).join(post_df)[cols]
+
+            for c in cols:
+                timestamps = _pd.to_datetime(df[c], unit='s', utc=True)
+                df[c] = _pd.DatetimeIndex(timestamps).tz_convert(tz)
 
             df.index = _pd.to_datetime(df["start"].dt.date)
             df.index = df.index.tz_localize(tz)
@@ -1012,7 +765,6 @@ class ProgressBar:
     def __init__(self, iterations, text='completed'):
         self.text = text
         self.iterations = iterations
-        self.prog_bar = '[]'
         self.fill_char = '*'
         self.width = 50
         self.__update_amount(0)
@@ -1027,11 +779,7 @@ class ProgressBar:
         print("", file=_sys.stderr)
 
     def animate(self, iteration=None):
-        if iteration is None:
-            self.elapsed += 1
-            iteration = self.elapsed
-        else:
-            self.elapsed += iteration
+        self.elapsed += 1 if iteration is None else iteration
 
         print('\r' + str(self), end='', file=_sys.stderr)
         _sys.stderr.flush()
@@ -1086,39 +834,20 @@ def _generate_table_configurations(title = None) -> str:
 
     return table
 
+def _format_table_values(values, bullets):
+    if bullets and max(len(str(v)) for v in values) > 5:
+        return '     -\n' + ''.join(f"       - {value}\n" for value in sorted(values))
+    return "     - " + ', '.join(sorted(values)) + '\n'
+
+
 def generate_list_table_from_dict(data: dict, bullets: bool=True, title: str=None) -> str:
     """
     Generate a list-table for the docstring showing permitted keys/values.
     """
     table = _generate_table_configurations(title)
-    for k in sorted(data.keys()):
-        values = data[k]
-        table += ' '*3 + f"* - {k}\n"
-        lengths = [len(str(v)) for v in values]
-        if bullets and max(lengths) > 5:
-            table += ' '*5 + "-\n"
-            for value in sorted(values):
-                table += ' '*7 + f"- {value}\n"
-        else:
-            value_str = ', '.join(sorted(values))
-            table += ' '*5 + f"- {value_str}\n"
+    for k in sorted(data):
+        table += f"   * - {k}\n" + _format_table_values(data[k], bullets)
     return table
-
-# def generate_list_table_from_dict_of_dict(data: dict, bullets: bool=True, title: str=None) -> str:
-#     """
-#     Generate a list-table for the docstring showing permitted keys/values.
-#     """
-#     table = _generate_table_configurations(title)
-#     for k in sorted(data.keys()):
-#         values = data[k]
-#         table += ' '*3 + f"* - {k}\n"
-#         if bullets:
-#             table += ' '*5 + "-\n"
-#             for value in sorted(values):
-#                 table += ' '*7 + f"- {value}\n"
-#         else:
-#             table += ' '*5 + f"- {values}\n"
-#     return table
 
 
 def generate_list_table_from_dict_universal(data: dict, bullets: bool=True, title: str=None, concat_keys=[]) -> str:
@@ -1136,11 +865,9 @@ def generate_list_table_from_dict_universal(data: dict, bullets: bool=True, titl
             concat_short_lines = k in concat_keys
 
             if bullets:
-                k_keys = sorted(list(values.keys()))
                 current_line = ''
-                block_format = 'query' in k_keys
-                for i in range(len(k_keys)):
-                    k2 = k_keys[i]
+                block_format = 'query' in values
+                for i, k2 in enumerate(sorted(values)):
                     k2_values = values[k2]
                     k2_values_str = None
                     if isinstance(k2_values, set):
@@ -1207,13 +934,6 @@ def generate_list_table_from_dict_universal(data: dict, bullets: bool=True, titl
             table += table_add
 
         else:
-            lengths = [len(str(v)) for v in values]
-            if bullets and max(lengths) > 5:
-                table += ' '*5 + "-\n"
-                for value in sorted(values):
-                    table += ' '*7 + f"- {value}\n"
-            else:
-                value_str = ', '.join(sorted(values))
-                table += ' '*5 + f"- {value_str}\n"
+            table += _format_table_values(values, bullets)
 
     return table

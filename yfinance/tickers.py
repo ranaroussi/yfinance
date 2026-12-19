@@ -25,7 +25,6 @@ import pandas as _pd
 
 from . import Ticker, multi
 from .live import WebSocket
-from .data import YfData
 from .const import period_default
 
 
@@ -35,19 +34,9 @@ class Tickers:
         return f"yfinance.Tickers object <{','.join(self.symbols)}>"
 
     def __init__(self, tickers, session=None):
-        tickers = list(tickers) if isinstance(
-            tickers, (list, set, tuple)) else tickers.replace(',', ' ').split()
-        self.symbols = [ticker.upper() for ticker in tickers]
+        self.symbols = [ticker.upper() for ticker in multi._parse_tickers(tickers)]
         self.tickers = {ticker: Ticker(ticker, session=session) for ticker in self.symbols}
-
-        self._data = YfData(session=session)
-
-        self._message_handler = None
         self.ws = None
-
-        # self.tickers = _namedtuple(
-        #     "Tickers", ticker_objects.keys(), rename=True
-        # )(*ticker_objects.values())
 
     def history(self, period=period_default, interval="1d",
                 start=None, end=None, prepost=False,
@@ -62,13 +51,13 @@ class Tickers:
             threads, group_by, progress,
             timeout, **kwargs)
 
-    def download(self, period='1mo if start & end None', interval="1d",
+    def download(self, period=period_default, interval="1d",
                  start=None, end=None, prepost=False,
                  actions=True, auto_adjust=True, repair=False, 
                  threads=True, group_by='column', progress=True,
                  timeout=10, **kwargs):
 
-        data = multi.download(self.symbols,
+        return multi.download(self.symbols,
                               start=start, end=end,
                               actions=actions,
                               auto_adjust=auto_adjust,
@@ -76,20 +65,11 @@ class Tickers:
                               period=period,
                               interval=interval,
                               prepost=prepost,
-                              group_by='ticker',
+                              group_by=group_by,
                               threads=threads,
                               progress=progress,
                               timeout=timeout,
                               **kwargs)
-
-        for symbol in self.symbols:
-            self.tickers.get(symbol, {})._history = data[symbol]
-
-        if group_by == 'column':
-            data.columns = data.columns.swaplevel(0, 1)
-            data = data.sort_index(level=0, axis=1)
-
-        return data
 
     @property
     def info(self) -> dict:
@@ -131,11 +111,9 @@ class Tickers:
         return multi._merge_attr(attr_name, results)
 
     def news(self):
-        return {ticker: [item for item in Ticker(ticker).news] for ticker in self.symbols}
+        return {ticker: Ticker(ticker).news for ticker in self.symbols}
 
     def live(self, message_handler=None, verbose=True):
-        self._message_handler = message_handler
-
         self.ws = WebSocket(verbose=verbose)
         self.ws.subscribe(self.symbols)
-        self.ws.listen(self._message_handler)
+        self.ws.listen(message_handler)

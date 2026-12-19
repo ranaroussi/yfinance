@@ -19,16 +19,14 @@
 # limitations under the License.
 #
 
-import json as _json
 import pandas as pd
 
 from . import utils
-from .config import YfConfig
 from .const import _QUERY1_URL_
-from .data import YfData
+from .data import YfData, _decode_json
 from .exceptions import YFDataException
 
-LOOKUP_TYPES = ["all", "equity", "mutualfund", "etf", "index", "future", "currency", "cryptocurrency"]
+_INVALID_JSON = {}
 
 
 class Lookup:
@@ -72,22 +70,17 @@ class Lookup:
             "region": "US"
         }
 
-        self._logger.debug(f'GET Lookup for ticker ({self.query}) with parameters: {str(dict(params))}')
+        self._logger.debug(f'GET Lookup for ticker ({self.query}) with parameters: {params}')
 
-        data = self._data.get(url=url, params=params, timeout=self.timeout)
-        if data is None or "Will be right back" in data.text:
-            raise YFDataException("*** YAHOO! FINANCE IS CURRENTLY DOWN! ***")
-        try:
-            data = data.json()
-        except _json.JSONDecodeError:
-            if not YfConfig.debug.hide_exceptions:
-                raise
-            self._logger.error(f"{self.query}: 'lookup' fetch received faulty data")
+        response = self._data.get(url=url, params=params, timeout=self.timeout)
+        data = _decode_json(response, self._logger, f"{self.query}: 'lookup' fetch received faulty data",
+                            default=_INVALID_JSON)
+        if data is _INVALID_JSON:
+            # Retry a failed decode, but cache a valid empty result.
             return {}
 
-        # Error returned
-        if data.get("finance", {}).get("error", {}):
-            error = data.get("finance", {}).get("error", {})
+        error = data.get("finance", {}).get("error")
+        if error:
             raise YFDataException(f"{self.query}: 'lookup' fetch returned error: {error}")
 
         self._cache[cache_key] = data
@@ -104,7 +97,7 @@ class Lookup:
             return pd.DataFrame()
         return df.set_index("symbol")
 
-    def _get_data(self, lookup_type: str, count: int = 25) -> pd.DataFrame:
+    def _get_data(self, lookup_type: str, count: int) -> pd.DataFrame:
         return self._parse_response(self._fetch_lookup(lookup_type, count))
 
     def get_all(self, count=25) -> pd.DataFrame:
@@ -182,39 +175,39 @@ class Lookup:
     @property
     def all(self) -> pd.DataFrame:
         """Returns all available financial instruments."""
-        return self._get_data("all")
+        return self.get_all()
 
     @property
     def stock(self) -> pd.DataFrame:
         """Returns stock related financial instruments."""
-        return self._get_data("equity")
+        return self.get_stock()
 
     @property
     def mutualfund(self) -> pd.DataFrame:
         """Returns mutual funds related financial instruments."""
-        return self._get_data("mutualfund")
+        return self.get_mutualfund()
 
     @property
     def etf(self) -> pd.DataFrame:
         """Returns ETFs related financial instruments."""
-        return self._get_data("etf")
+        return self.get_etf()
 
     @property
     def index(self) -> pd.DataFrame:
         """Returns Indices related financial instruments."""
-        return self._get_data("index")
+        return self.get_index()
 
     @property
     def future(self) -> pd.DataFrame:
         """Returns Futures related financial instruments."""
-        return self._get_data("future")
+        return self.get_future()
 
     @property
     def currency(self) -> pd.DataFrame:
         """Returns Currencies related financial instruments."""
-        return self._get_data("currency")
+        return self.get_currency()
 
     @property
     def cryptocurrency(self) -> pd.DataFrame:
         """Returns Cryptocurrencies related financial instruments."""
-        return self._get_data("cryptocurrency")
+        return self.get_cryptocurrency()

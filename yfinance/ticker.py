@@ -39,28 +39,26 @@ class Ticker(TickerBase):
     def __init__(self, ticker, session=None):
         super(Ticker, self).__init__(ticker, session=session)
         self._expirations = {}
-        self._underlying  = {}
 
     def __repr__(self):
         return f'yfinance.Ticker object <{self.ticker}>'
 
     def _download_options(self, date: Optional[str] = None) -> Dict[str, Any]:
-        if date is None:
-            url = f"{_BASE_URL_}/v7/finance/options/{self.ticker}"
-        else:
-            url = f"{_BASE_URL_}/v7/finance/options/{self.ticker}?date={date}"
+        url = f"{_BASE_URL_}/v7/finance/options/{self.ticker}"
+        if date is not None:
+            url += f"?date={date}"
 
-        r = self._data.get(url=url).json()
-        if len(r.get('optionChain', {}).get('result', [])) > 0:
-            for exp in r['optionChain']['result'][0]['expirationDates']:
-                self._expirations[_pd.Timestamp(exp, unit='s').strftime('%Y-%m-%d')] = exp
+        response = self._data.get(url=url).json()
+        results = response.get('optionChain', {}).get('result', [])
+        if len(results) == 0:
+            return {}
 
-            self._underlying = r['optionChain']['result'][0].get('quote', {})
+        chain = results[0]
+        for exp in chain['expirationDates']:
+            self._expirations[_pd.Timestamp(exp, unit='s').strftime('%Y-%m-%d')] = exp
 
-            opt = r['optionChain']['result'][0].get('options', [])
-
-            return dict(**opt[0],underlying=self._underlying) if len(opt) > 0 else {}
-        return {}
+        options = chain.get('options', [])
+        return dict(**options[0], underlying=chain.get('quote', {})) if len(options) else {}
 
     def _options2df(self, opt: List[Dict[str, Any]], tz: Union[str, Any, None] = None) -> _pd.DataFrame:
         data = _pd.DataFrame(opt).reindex(columns=[
@@ -105,15 +103,13 @@ class Ticker(TickerBase):
             options = self._download_options(date)
 
         if not options:
-            return OptionsTuple(**{
-                "calls": None, "puts": None, "underlying": None
-            })
+            return OptionsTuple(calls=None, puts=None, underlying=None)
 
-        return OptionsTuple(**{
-            "calls": self._options2df(options['calls'], tz=tz),
-            "puts": self._options2df(options['puts'], tz=tz),
-            "underlying": options['underlying']
-        })
+        return OptionsTuple(
+            calls=self._options2df(options['calls'], tz=tz),
+            puts=self._options2df(options['puts'], tz=tz),
+            underlying=options['underlying'],
+        )
 
     # ------------------------
 
@@ -240,17 +236,9 @@ class Ticker(TickerBase):
     def ttm_incomestmt(self) -> _pd.DataFrame:
         return self.ttm_income_stmt
 
-    @property
-    def financials(self) -> _pd.DataFrame:
-        return self.income_stmt
-
-    @property
-    def quarterly_financials(self) -> _pd.DataFrame:
-        return self.quarterly_income_stmt
-
-    @property
-    def ttm_financials(self) -> _pd.DataFrame:
-        return self.ttm_income_stmt
+    financials = incomestmt
+    quarterly_financials = quarterly_incomestmt
+    ttm_financials = ttm_incomestmt
 
     @property
     def balance_sheet(self) -> _pd.DataFrame:

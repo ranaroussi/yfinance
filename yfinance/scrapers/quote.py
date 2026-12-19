@@ -11,15 +11,8 @@ from yfinance.config import YfConfig
 from yfinance.const import quote_summary_valid_modules, _BASE_URL_, _QUERY1_URL_
 from yfinance.data import YfData, _DEFAULT_TIMEOUT
 from yfinance.exceptions import YFDataException, YFException
+from yfinance.scrapers._quote_summary import QuoteSummary
 from yfinance.scrapers.history import _CURRENCY_CONVERSIONS
-
-info_retired_keys_price = {"currentPrice", "dayHigh", "dayLow", "open", "previousClose", "volume", "volume24Hr"}
-info_retired_keys_price.update({"regularMarket"+s for s in ["DayHigh", "DayLow", "Open", "PreviousClose", "Price", "Volume"]})
-info_retired_keys_price.update({"fiftyTwoWeekLow", "fiftyTwoWeekHigh", "fiftyTwoWeekChange", "52WeekChange", "fiftyDayAverage", "twoHundredDayAverage"})
-info_retired_keys_price.update({"averageDailyVolume10Day", "averageVolume10days", "averageVolume"})
-info_retired_keys_exchange = {"currency", "exchange", "exchangeTimezoneName", "exchangeTimezoneShortName", "quoteType"}
-info_retired_keys_marketCap = {"marketCap"}
-info_retired_keys_symbol = {"symbol"}
 
 # Valuation-measure timeseries keys (fundamentals-timeseries API) -> display labels,
 # matching the rows historically shown on the Yahoo key-statistics page.
@@ -39,12 +32,6 @@ _VALUATION_FREQ_PREFIX = {"quarterly": "quarterly", "monthly": "monthly",
                           "yearly": "annual", "trailing": "trailing"}
 
 
-info_retired_keys = info_retired_keys_price | info_retired_keys_exchange | info_retired_keys_marketCap | info_retired_keys_symbol
-
-
-_QUOTE_SUMMARY_URL_ = f"{_BASE_URL_}/v10/finance/quoteSummary"
-
-
 class FastInfo:
     # Contain small subset of info[] items that can be fetched faster elsewhere.
     # Imitates a dict.
@@ -52,10 +39,8 @@ class FastInfo:
         warnings.warn("'Ticker.fast_info' is deprecated, use 'Ticker.info' instead.", DeprecationWarning)
         self._tkr = tickerBaseObject
 
-        self._prices_1y = None
-        self._prices_1wk_1h_prepost = None
-        self._prices_1wk_1h_reg = None
-        self._md = None
+        self._price_history = None
+        self._hourly_prices = {}
 
         self._currency = None
         self._quote_type = None
@@ -84,28 +69,18 @@ class FastInfo:
         self._10d_avg_vol = None
         self._3mo_avg_vol = None
 
-        # attrs = utils.attributes(self)
-        # self.keys = attrs.keys()
-        # utils.attributes is calling each method, bad! Have to hardcode
-        _properties = ["currency", "quote_type", "exchange", "timezone"]
-        _properties += ["shares", "market_cap"]
-        _properties += ["last_price", "previous_close", "open", "day_high", "day_low"]
-        _properties += ["regular_market_previous_close"]
-        _properties += ["last_volume"]
-        _properties += ["fifty_day_average", "two_hundred_day_average", "ten_day_average_volume", "three_month_average_volume"]
-        _properties += ["year_high", "year_low", "year_change"]
-
-        # Because released before fixing key case, need to officially support
-        # camel-case but also secretly support snake-case
-        base_keys = [k for k in _properties if '_' not in k]
-
-        sc_keys = [k for k in _properties if '_' in k]
-
-        self._sc_to_cc_key = {k: utils.snake_case_2_camelCase(k) for k in sc_keys}
-        self._cc_to_sc_key = {v: k for k, v in self._sc_to_cc_key.items()}
-
-        self._public_keys = sorted(base_keys + list(self._sc_to_cc_key.values()))
-        self._keys = sorted(self._public_keys + sc_keys)
+        # List keys explicitly: inspecting properties would trigger the lazy fetches.
+        properties = [
+            "currency", "quote_type", "exchange", "timezone", "shares", "market_cap",
+            "last_price", "previous_close", "open", "day_high", "day_low",
+            "regular_market_previous_close", "last_volume", "fifty_day_average",
+            "two_hundred_day_average", "ten_day_average_volume", "three_month_average_volume",
+            "year_high", "year_low", "year_change",
+        ]
+        # Advertise camel-case keys but also accept the original snake-case ones.
+        self._cc_to_sc_key = {utils.snake_case_2_camelCase(k): k for k in properties if '_' in k}
+        self._public_keys = sorted([k for k in properties if '_' not in k] + list(self._cc_to_sc_key))
+        self._keys = sorted(properties + list(self._cc_to_sc_key))
 
     # dict imitation:
     def keys(self):
@@ -118,11 +93,7 @@ class FastInfo:
         return [self[k] for k in self._public_keys]
 
     def get(self, key, default=None):
-        if key in self.keys():
-            if key in self._cc_to_sc_key:
-                key = self._cc_to_sc_key[key]
-            return self[key]
-        return default
+        return self[key] if key in self.keys() else default
 
     def __getitem__(self, k):
         if not isinstance(k, str):
@@ -148,72 +119,43 @@ class FastInfo:
     def toJSON(self, indent=4):
         return json.dumps({k: self[k] for k in self.keys()}, indent=indent)
 
+    def _get_price_history(self):
+        # Keep the metadata paired with the request that populated it.
+        if self._price_history is None:
+            prices = self._tkr.history(period="1y", auto_adjust=False, keepna=True)
+            metadata = self._tkr.get_history_metadata()
+            self._price_history = prices, metadata
+
+            # FastInfo validates the trading period on first fetch, even for empty prices.
+            regular = metadata["currentTradingPeriod"]["regular"]
+            pd.to_datetime(regular["start"], unit="s", utc=True).tz_convert(self.timezone)
+            pd.to_datetime(regular["end"], unit="s", utc=True).tz_convert(self.timezone).ceil("D")
+        return self._price_history
+
     def _get_1y_prices(self, fullDaysOnly=False):
-        if self._prices_1y is None:
-            self._prices_1y = self._tkr.history(period="1y", auto_adjust=False, keepna=True)
-            self._md = self._tkr.get_history_metadata()
-            try:
-                ctp = self._md["currentTradingPeriod"]
-                self._today_open = pd.to_datetime(ctp["regular"]["start"], unit='s', utc=True).tz_convert(self.timezone)
-                self._today_close = pd.to_datetime(ctp["regular"]["end"], unit='s', utc=True).tz_convert(self.timezone)
-                self._today_midnight = self._today_close.ceil("D")
-            except Exception:
-                self._today_open = None
-                self._today_close = None
-                self._today_midnight = None
-                raise
+        prices, _ = self._get_price_history()
+        if prices.empty:
+            return prices
 
-        if self._prices_1y.empty:
-            return self._prices_1y
+        now = pd.Timestamp.now('UTC')
+        today = now.tz_convert(self.timezone).date()
+        start = today + datetime.timedelta(days=1) - utils._interval_to_timedelta("1y")
+        prices = prices.loc[str(start):str(today)]
+        if fullDaysOnly:
+            # Exclude today until 20 minutes past the end of the last trading day.
+            cutoff = prices.index[-1] + datetime.timedelta(days=1, minutes=20)
+            if now < cutoff:
+                yesterday = today - datetime.timedelta(days=1)
+                prices = prices.loc[:str(yesterday)]
+        return prices
 
-        dnow = pd.Timestamp.now('UTC').tz_convert(self.timezone).date()
-        d1 = dnow
-        d0 = (d1 + datetime.timedelta(days=1)) - utils._interval_to_timedelta("1y")
-        if fullDaysOnly and self._exchange_open_now():
-            # Exclude today
-            d1 -= utils._interval_to_timedelta("1d")
-        return self._prices_1y.loc[str(d0):str(d1)]
-
-    def _get_1wk_1h_prepost_prices(self):
-        if self._prices_1wk_1h_prepost is None:
-            self._prices_1wk_1h_prepost = self._tkr.history(period="5d", interval="1h", auto_adjust=False, prepost=True)
-        return self._prices_1wk_1h_prepost
-
-    def _get_1wk_1h_reg_prices(self):
-        if self._prices_1wk_1h_reg is None:
-            self._prices_1wk_1h_reg = self._tkr.history(period="5d", interval="1h", auto_adjust=False, prepost=False)
-        return self._prices_1wk_1h_reg
-
-    def _get_exchange_metadata(self):
-        if self._md is not None:
-            return self._md
-
-        self._get_1y_prices()
-        self._md = self._tkr.get_history_metadata()
-        return self._md
-
-    def _exchange_open_now(self):
-        t = pd.Timestamp.now('UTC')
-        self._get_exchange_metadata()
-
-        # if self._today_open is None and self._today_close is None:
-        #     r = False
-        # else:
-        #     r = self._today_open <= t and t < self._today_close
-
-        # if self._today_midnight is None:
-        #     r = False
-        # elif self._today_midnight.date() > t.tz_convert(self.timezone).date():
-        #     r = False
-        # else:
-        #     r = t < self._today_midnight
-
-        last_day_cutoff = self._get_1y_prices().index[-1] + datetime.timedelta(days=1)
-        last_day_cutoff += datetime.timedelta(minutes=20)
-        r = t < last_day_cutoff
-
-        # print("_exchange_open_now() returning", r)
-        return r
+    def _hourly_closes(self, prepost):
+        if prepost not in self._hourly_prices:
+            prices = self._tkr.history(period="5d", interval="1h", auto_adjust=False, prepost=prepost)
+            if not (prepost and prices.empty):
+                prices = prices[["Close"]].groupby(prices.index.date).last()
+            self._hourly_prices[prepost] = prices
+        return self._hourly_prices[prepost]
 
     @property
     def currency(self):
@@ -238,7 +180,8 @@ class FastInfo:
         if self._exchange is not None:
             return self._exchange
 
-        self._exchange = self._get_exchange_metadata()["exchangeName"]
+        _, metadata = self._get_price_history()
+        self._exchange = metadata["exchangeName"]
         return self._exchange
 
     @property
@@ -246,7 +189,8 @@ class FastInfo:
         if self._timezone is not None:
             return self._timezone
 
-        self._timezone = self._get_exchange_metadata()["exchangeTimezoneName"]
+        _, metadata = self._get_price_history()
+        self._timezone = metadata["exchangeTimezoneName"]
         return self._timezone
 
     @property
@@ -257,9 +201,6 @@ class FastInfo:
         # unit="D" rather than days=... so pandas does not emit the numpy>=2.5
         # "generic unit" deprecation warning when constructing the Timedelta.
         shares = self._tkr.get_shares_full(start=pd.Timestamp.now('UTC').date() - pd.Timedelta(548, unit="D"))
-        # if shares is None:
-        #     # Requesting 18 months failed, so fallback to shares which should include last year
-        #     shares = self._tkr.get_shares()
         if shares is not None:
             if isinstance(shares, pd.DataFrame):
                 shares = shares[shares.columns[0]]
@@ -271,40 +212,21 @@ class FastInfo:
         if self._last_price is not None:
             return self._last_price
         prices = self._get_1y_prices()
-        if prices.empty:
-            md = self._get_exchange_metadata()
-            if "regularMarketPrice" in md:
-                self._last_price = md["regularMarketPrice"]
+        price = None if prices.empty else float(prices["Close"].iloc[-1])
+        if price is None or _np.isnan(price):
+            _, metadata = self._get_price_history()
+            self._last_price = metadata.get("regularMarketPrice", price)
         else:
-            self._last_price = float(prices["Close"].iloc[-1])
-            if _np.isnan(self._last_price):
-                md = self._get_exchange_metadata()
-                if "regularMarketPrice" in md:
-                    self._last_price = md["regularMarketPrice"]
+            self._last_price = price
         return self._last_price
 
     @property
     def previous_close(self):
         if self._prev_close is not None:
             return self._prev_close
-        prices = self._get_1wk_1h_prepost_prices()
-        fail = False
-        if prices.empty:
-            fail = True
-        else:
-            prices = prices[["Close"]].groupby(prices.index.date).last()
-            if prices.shape[0] < 2:
-                # Very few symbols have previousClose despite no
-                # no trading data e.g. 'QCSTIX'.
-                fail = True
-            else:
-                self._prev_close = float(prices["Close"].iloc[-2])
-        if fail:
-            # Fallback to original info[] if available.
-            self._tkr.info  # trigger fetch
-            k = "previousClose"
-            if self._tkr._quote._retired_info is not None and k in self._tkr._quote._retired_info:
-                self._prev_close = self._tkr._quote._retired_info[k]
+        prices = self._hourly_closes(prepost=True)
+        if prices.shape[0] >= 2:
+            self._prev_close = float(prices["Close"].iloc[-2])
         return self._prev_close
 
     @property
@@ -315,57 +237,34 @@ class FastInfo:
         if prices.shape[0] == 1:
             # Tiny % of tickers don't return daily history before last trading day,
             # so backup option is hourly history:
-            prices = self._get_1wk_1h_reg_prices()
-            prices = prices[["Close"]].groupby(prices.index.date).last()
-        if prices.shape[0] < 2:
-            # Very few symbols have regularMarketPreviousClose despite no
-            # no trading data. E.g. 'QCSTIX'.
-            # So fallback to original info[] if available.
-            self._tkr.info  # trigger fetch
-            k = "regularMarketPreviousClose"
-            if self._tkr._quote._retired_info is not None and k in self._tkr._quote._retired_info:
-                self._reg_prev_close = self._tkr._quote._retired_info[k]
-        else:
+            prices = self._hourly_closes(prepost=False)
+        if prices.shape[0] >= 2:
             self._reg_prev_close = float(prices["Close"].iloc[-2])
         return self._reg_prev_close
 
-    @property
-    def open(self):
-        if self._open is not None:
-            return self._open
+    def _latest_price(self, column):
         prices = self._get_1y_prices()
         if prices.empty:
-            self._open = None
-        else:
-            self._open = float(prices["Open"].iloc[-1])
-            if _np.isnan(self._open):
-                self._open = None
+            return None
+        value = float(prices[column].iloc[-1])
+        return None if _np.isnan(value) else value
+
+    @property
+    def open(self):
+        if self._open is None:
+            self._open = self._latest_price("Open")
         return self._open
 
     @property
     def day_high(self):
-        if self._day_high is not None:
-            return self._day_high
-        prices = self._get_1y_prices()
-        if prices.empty:
-            self._day_high = None
-        else:
-            self._day_high = float(prices["High"].iloc[-1])
-            if _np.isnan(self._day_high):
-                self._day_high = None
+        if self._day_high is None:
+            self._day_high = self._latest_price("High")
         return self._day_high
 
     @property
     def day_low(self):
-        if self._day_low is not None:
-            return self._day_low
-        prices = self._get_1y_prices()
-        if prices.empty:
-            self._day_low = None
-        else:
-            self._day_low = float(prices["Low"].iloc[-1])
-            if _np.isnan(self._day_low):
-                self._day_low = None
+        if self._day_low is None:
+            self._day_low = self._latest_price("Low")
         return self._day_low
 
     @property
@@ -376,59 +275,28 @@ class FastInfo:
         self._last_volume = None if prices.empty else int(prices["Volume"].iloc[-1])
         return self._last_volume
 
-    @property
-    def fifty_day_average(self):
-        if self._50d_day_average is not None:
-            return self._50d_day_average
-
+    def _daily_average(self, column, days, cast):
         prices = self._get_1y_prices(fullDaysOnly=True)
         if prices.empty:
-            self._50d_day_average = None
-        else:
-            n = prices.shape[0]
-            a = n-50
-            b = n
-            if a < 0:
-                a = 0
-            self._50d_day_average = float(prices["Close"].iloc[a:b].mean())
+            return None
+        return cast(prices[column].iloc[-days:].mean())
 
+    @property
+    def fifty_day_average(self):
+        if self._50d_day_average is None:
+            self._50d_day_average = self._daily_average("Close", 50, float)
         return self._50d_day_average
 
     @property
     def two_hundred_day_average(self):
-        if self._200d_day_average is not None:
-            return self._200d_day_average
-
-        prices = self._get_1y_prices(fullDaysOnly=True)
-        if prices.empty:
-            self._200d_day_average = None
-        else:
-            n = prices.shape[0]
-            a = n-200
-            b = n
-            if a < 0:
-                a = 0
-
-            self._200d_day_average = float(prices["Close"].iloc[a:b].mean())
-
+        if self._200d_day_average is None:
+            self._200d_day_average = self._daily_average("Close", 200, float)
         return self._200d_day_average
 
     @property
     def ten_day_average_volume(self):
-        if self._10d_avg_vol is not None:
-            return self._10d_avg_vol
-
-        prices = self._get_1y_prices(fullDaysOnly=True)
-        if prices.empty:
-            self._10d_avg_vol = None
-        else:
-            n = prices.shape[0]
-            a = n-10
-            b = n
-            if a < 0:
-                a = 0
-            self._10d_avg_vol = int(prices["Volume"].iloc[a:b].mean())
-
+        if self._10d_avg_vol is None:
+            self._10d_avg_vol = self._daily_average("Volume", 10, int)
         return self._10d_avg_vol
 
     @property
@@ -446,26 +314,20 @@ class FastInfo:
 
         return self._3mo_avg_vol
 
+    def _year_range_prices(self):
+        prices = self._get_1y_prices(fullDaysOnly=True)
+        return self._get_1y_prices() if prices.empty else prices
+
     @property
     def year_high(self):
-        if self._year_high is not None:
-            return self._year_high
-
-        prices = self._get_1y_prices(fullDaysOnly=True)
-        if prices.empty:
-            prices = self._get_1y_prices(fullDaysOnly=False)
-        self._year_high = float(prices["High"].max())
+        if self._year_high is None:
+            self._year_high = float(self._year_range_prices()["High"].max())
         return self._year_high
 
     @property
     def year_low(self):
-        if self._year_low is not None:
-            return self._year_low
-
-        prices = self._get_1y_prices(fullDaysOnly=True)
-        if prices.empty:
-            prices = self._get_1y_prices(fullDaysOnly=False)
-        self._year_low = float(prices["Low"].min())
+        if self._year_low is None:
+            self._year_low = float(self._year_range_prices()["Low"].min())
         return self._year_low
 
     @property
@@ -492,27 +354,19 @@ class FastInfo:
             else:
                 raise
 
-        if shares is None:
-            # Very few symbols have marketCap despite no share count.
-            # E.g. 'BTC-USD'
-            # So fallback to original info[] if available.
-            self._tkr.info
-            k = "marketCap"
-            if self._tkr._quote._retired_info is not None and k in self._tkr._quote._retired_info:
-                self._mcap = self._tkr._quote._retired_info[k]
-        else:
+        if shares is not None:
             # last_price is in pence/cents for some exchanges (GBp, ZAc, ILA)
             self._mcap = float(shares * self.last_price * _CURRENCY_CONVERSIONS.get(self.currency, 1))
         return self._mcap
 
 
-class Quote:
+class Quote(QuoteSummary):
+    _localized = True
+
     def __init__(self, data: YfData, symbol: str):
-        self._data = data
-        self._symbol = symbol
+        super().__init__(data, symbol)
 
         self._info = None
-        self._retired_info = None
         self._recommendations = None
         self._upgrades_downgrades = None
         self._top_analysts = None
@@ -521,9 +375,7 @@ class Quote:
         self._corporate_actions = None
         self._valuation_measures = {}  # keyed by freq
 
-        self._already_scraped = False
         self._already_fetched = False
-        self._already_fetched_complementary = False
 
     @property
     def info(self) -> dict:
@@ -703,23 +555,6 @@ class Quote:
     def valid_modules():
         return quote_summary_valid_modules
 
-    def _fetch(self, modules: list):
-        if not isinstance(modules, list):
-            raise YFException("Should provide a list of modules, see available modules using `valid_modules`")
-
-        modules = ','.join([m for m in modules if m in quote_summary_valid_modules])
-        if len(modules) == 0:
-            raise YFException("No valid modules provided, see available modules using `valid_modules`")
-        params_dict = {"modules": modules, "corsDomain": "finance.yahoo.com", "formatted": "false", "symbol": self._symbol, "lang": YfConfig.locale.lang, "region": YfConfig.locale.region}
-        try:
-            result = self._data.get_raw_json(_QUOTE_SUMMARY_URL_ + f"/{self._symbol}", params=params_dict)
-        except HTTPError as e:
-            if not YfConfig.debug.hide_exceptions:
-                raise
-            utils.get_yf_logger().error(str(e) + e.response.text)
-            return None
-        return result
-
     def _fetch_additional_info(self, timeout):
         params_dict = {"symbols": self._symbol, "formatted": "false", "lang": YfConfig.locale.lang, "region": YfConfig.locale.region}
         try:
@@ -749,14 +584,9 @@ class Quote:
         for quote in ["quoteSummary", "quoteResponse"]:
             quote_result = result.get(quote, {}).get("result") or []
 
-            if len(quote_result) > 0:
+            if quote_result:
                 quote_result[0]["symbol"] = self._symbol
-                query_info = next(
-                    (info for info in quote_result if info.get("symbol") == self._symbol),
-                    None,
-                )
-                if query_info:
-                    query1_info.update(query_info)
+                query1_info.update(quote_result[0])
 
         # Normalize and flatten nested dictionaries while converting maxAge from days (1) to seconds (86400).
         # This handles Yahoo Finance API inconsistency where maxAge is sometimes expressed in days instead of seconds.
@@ -771,8 +601,6 @@ class Quote:
 
             elif v is not None:
                 processed_info[k] = v
-
-        query1_info = processed_info
 
         # recursively format but only because of 'companyOfficers'
 
@@ -789,7 +617,7 @@ class Quote:
                 v2 = v
             return v2
 
-        self._info = {k: _format(k, v) for k, v in query1_info.items()}
+        self._info = {k: _format(k, v) for k, v in processed_info.items()}
 
     def _fetch_valuation_measures(self, freq="quarterly"):
         # Valuation measures come from the fundamentals-timeseries API (the same
@@ -805,10 +633,9 @@ class Quote:
         prefix = _VALUATION_FREQ_PREFIX.get(freq)
         if prefix is None:
             raise ValueError(f"freq must be one of {list(_VALUATION_FREQ_PREFIX)}, not '{freq}'")
-        keys = list(_VALUATION_MEASURE_LABELS.keys())
         # Always also fetch the 'trailing' series for the 'Current' column.
         prefixes = sorted({prefix, "trailing"})
-        types = ",".join(f"{p}{k}" for k in keys for p in prefixes)
+        types = ",".join(f"{p}{k}" for k in _VALUATION_MEASURE_LABELS for p in prefixes)
         period1 = int(datetime.datetime(2016, 12, 31).timestamp())
         period2 = int(pd.Timestamp.now("UTC").ceil("D").timestamp())
         url = f"{_BASE_URL_}/ws/fundamentals-timeseries/v1/finance/timeseries/{self._symbol}"
@@ -884,61 +711,24 @@ class Quote:
             return pd.DataFrame()
 
     def _fetch_complementary(self):
-        if self._already_fetched_complementary:
-            return
-        self._already_fetched_complementary = True
-
-        self._fetch_info()
         if self._info is None:
             return
 
-        # Complementary key-statistics. For now just want 'trailing PEG ratio'
-        keys = {"trailingPegRatio"}
-        if keys:
-            # Simplified the original scrape code for key-statistics. Very expensive for fetching
-            # just one value, best if scraping most/all:
-            #
-            # p = _re.compile(r'root\.App\.main = (.*);')
-            # url = 'https://finance.yahoo.com/quote/{}/key-statistics?p={}'.format(self._ticker.ticker, self._ticker.ticker)
-            # try:
-            #     r = session.get(url)
-            #     data = _json.loads(p.findall(r.text)[0])
-            #     key_stats = data['context']['dispatcher']['stores']['QuoteTimeSeriesStore']["timeSeries"]
-            #     for k in keys:
-            #         if k not in key_stats or len(key_stats[k])==0:
-            #             # Yahoo website prints N/A, indicates Yahoo lacks necessary data to calculate
-            #             v = None
-            #         else:
-            #             # Select most recent (last) raw value in list:
-            #             v = key_stats[k][-1]["reportedValue"]["raw"]
-            #         self._info[k] = v
-            # except Exception:
-            #     raise
-            #     pass
-            #
-            # For just one/few variable is faster to query directly:
-            url = f"https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{self._symbol}?symbol={self._symbol}"
-            for k in keys:
-                url += "&type=" + k
-            # Request 6 months of data
-            start = pd.Timestamp.now('UTC').floor("D") - datetime.timedelta(days=365 // 2)
-            start = int(start.timestamp())
-            end = pd.Timestamp.now('UTC').ceil("D")
-            end = int(end.timestamp())
-            url += f"&period1={start}&period2={end}"
+        # Request six months of trailing PEG ratios and use the latest observation.
+        key = "trailingPegRatio"
+        now = pd.Timestamp.now('UTC')
+        start = now.floor("D") - datetime.timedelta(days=365 // 2)
+        end = now.ceil("D")
+        url = (f"{_QUERY1_URL_}/ws/fundamentals-timeseries/v1/finance/timeseries/{self._symbol}"
+               f"?symbol={self._symbol}&type={key}&period1={int(start.timestamp())}&period2={int(end.timestamp())}")
 
-            json_str = self._data.cache_get(url=url).text
-            json_data = json.loads(json_str)
-            json_result = json_data.get("timeseries") or json_data.get("finance") or {}
-            if json_result.get("error") is not None:
-                raise YFException("Failed to parse json response from Yahoo Finance: " + str(json_result.get("error")))
-            result = json_result.get("result") or []
-            keydict = result[0] if result else {}
-            for k in keys:
-                if k in keydict and keydict[k]:
-                    self._info[k] = keydict[k][-1].get("reportedValue", {}).get("raw")
-                else:
-                    self._info[k] = None
+        json_data = json.loads(self._data.cache_get(url=url).text)
+        json_result = json_data.get("timeseries") or json_data.get("finance") or {}
+        if json_result.get("error") is not None:
+            raise YFException("Failed to parse json response from Yahoo Finance: " + str(json_result.get("error")))
+        result = json_result.get("result") or []
+        points = result[0].get(key) if result else None
+        self._info[key] = points[-1].get("reportedValue", {}).get("raw") if points else None
 
     def _fetch_calendar(self):
         # secFilings return too old data, so not requesting it for now
@@ -959,7 +749,6 @@ class Quote:
                 self._calendar['Dividend Date'] = datetime.datetime.fromtimestamp(_events['dividendDate'], tz=datetime.timezone.utc).date()
             if 'exDividendDate' in _events:
                 self._calendar['Ex-Dividend Date'] = datetime.datetime.fromtimestamp(_events['exDividendDate'], tz=datetime.timezone.utc).date()
-            # splits = _events.get('splitDate')  # need to check later, i will add code for this if found data
             earnings = _events.get('earnings')
             if earnings is not None:
                 self._calendar['Earnings Date'] = [datetime.datetime.fromtimestamp(d, tz=datetime.timezone.utc).date() for d in earnings.get('earningsDate', [])]
@@ -988,21 +777,5 @@ class Quote:
             if 'exhibits' in f:
                 f['exhibits'] = {e['type']:e['url'] for e in f['exhibits']}
             f['date'] = datetime.datetime.strptime(f['date'], '%Y-%m-%d').date()
-
-        # Experimental: convert to pandas
-        # for i in range(len(filings)):
-        #     f = filings[i]
-        #     if 'exhibits' in f:
-        #         for e in f['exhibits']:
-        #             f[e['type']] = e['url']
-        #         del f['exhibits']
-        #     filings[i] = f
-        # filings = pd.DataFrame(filings)
-        # for c in filings.columns:
-        #     if c.startswith('EX-'):
-        #         filings[c] = filings[c].astype(str)
-        #         filings.loc[filings[c]=='nan', c] = ''
-        # filings = filings.drop('epochDate', axis=1)
-        # filings = filings.set_index('date')
 
         return filings

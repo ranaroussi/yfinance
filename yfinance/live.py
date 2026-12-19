@@ -13,14 +13,64 @@ from yfinance.pricing_pb2 import PricingData
 from google.protobuf.json_format import MessageToDict
 
 
+_DEFAULT_URL = "wss://streamer.finance.yahoo.com/?version=2"
+
+
 class BaseWebSocket:
-    def __init__(self, url: str = "wss://streamer.finance.yahoo.com/?version=2", verbose=True):
+    def __init__(self, url: str = _DEFAULT_URL, verbose=True):
+        """
+        Initialize the WebSocket client.
+
+        Args:
+            url (str): The WebSocket server URL. Defaults to Yahoo Finance's WebSocket URL.
+            verbose (bool): Flag to enable or disable print statements. Defaults to True.
+        """
         self.url = url
         self.verbose = verbose
         self.logger = utils.get_yf_logger()
         self._ws = None
         self._subscriptions = set()
-        self._subscription_interval = 15  # seconds
+
+    def _info(self, message):
+        self.logger.info(message)
+        if self.verbose:
+            print(message)
+
+    def _connection_failed(self, error):
+        self.logger.error("Failed to connect to WebSocket: %s", error, exc_info=True)
+        if self.verbose:
+            print(f"Failed to connect to WebSocket: {error}")
+        self._ws = None
+
+    def _closed(self):
+        self._ws = None
+        self._info("WebSocket connection closed.")
+
+    @staticmethod
+    def _normalize_symbols(symbols):
+        return [symbols] if isinstance(symbols, str) else symbols
+
+    def _subscribe_message(self, symbols=()):
+        self._subscriptions.update(symbols)
+        return json.dumps({"subscribe": list(self._subscriptions)})
+
+    def _unsubscribe_message(self, symbols):
+        self._subscriptions.difference_update(symbols)
+        return json.dumps({"unsubscribe": symbols})
+
+    def _handle_stream_error(self, message, error):
+        if not YfConfig.debug.hide_exceptions:
+            raise
+        self.logger.error(message, error, exc_info=True)
+        if self.verbose:
+            print(message, error)
+
+    def _handle_handler_error(self, error):
+        if not YfConfig.debug.hide_exceptions:
+            raise
+        self.logger.error("Error in message handler: %s", error, exc_info=True)
+        if self.verbose:
+            print("Error in message handler:", error)
 
     def _decode_message(self, base64_message: str) -> dict:
         try:
@@ -29,15 +79,23 @@ class BaseWebSocket:
             pricing_data.ParseFromString(decoded_bytes)
             return MessageToDict(pricing_data, preserving_proto_field_name=True)
         except Exception as e:
-            if not YfConfig.debug.hide_exceptions:
-                raise
-            self.logger.error("Failed to decode message: %s", e, exc_info=True)
-            if self.verbose:
-                print("Failed to decode message: %s", e)
+            self._handle_stream_error("Failed to decode message: %s", e)
             return {
                 'error': str(e),
                 'raw_base64': base64_message
             }
+
+    def _decode_raw_message(self, message):
+        return self._decode_message(json.loads(message).get("message", ""))
+
+    def _dispatch_message(self, decoded_message, message_handler):
+        if not message_handler:
+            print(decoded_message)
+            return
+        try:
+            message_handler(decoded_message)
+        except Exception as e:
+            self._handle_handler_error(e)
 
 
 class AsyncWebSocket(BaseWebSocket):
@@ -45,7 +103,7 @@ class AsyncWebSocket(BaseWebSocket):
     Asynchronous WebSocket client for streaming real time pricing data.
     """
 
-    def __init__(self, url: str = "wss://streamer.finance.yahoo.com/?version=2", verbose=True):
+    def __init__(self, url: str = _DEFAULT_URL, verbose=True):
         """
         Initialize the AsyncWebSocket client.
 
@@ -54,23 +112,17 @@ class AsyncWebSocket(BaseWebSocket):
             verbose (bool): Flag to enable or disable print statements. Defaults to True.
         """
         super().__init__(url, verbose)
-        self._message_handler = None  # Callable to handle messages
-        self._heartbeat_task = None  # Task to send heartbeat subscribe
+        self._subscription_interval = 15  # seconds
+        self._heartbeat_task = None
 
     async def _connect(self):
         try:
             if self._ws is None:
                 self._ws = await async_connect(self.url)
-                self.logger.info("Connected to WebSocket.")
-                if self.verbose:
-                    print("Connected to WebSocket.")
+                self._info("Connected to WebSocket.")
         except Exception as e:
-            if not YfConfig.debug.hide_exceptions:
-                raise
-            self.logger.error("Failed to connect to WebSocket: %s", e, exc_info=True)
-            if self.verbose:
-                print(f"Failed to connect to WebSocket: {e}")
-            self._ws = None
+            if YfConfig.debug.hide_exceptions:
+                self._connection_failed(e)
             raise
 
     async def _periodic_subscribe(self):
@@ -79,8 +131,7 @@ class AsyncWebSocket(BaseWebSocket):
                 await asyncio.sleep(self._subscription_interval)
 
                 if self._subscriptions:
-                    message = {"subscribe": list(self._subscriptions)}
-                    await self._ws.send(json.dumps(message))
+                    await self._ws.send(self._subscribe_message())
 
                     if self.verbose:
                         print(f"Heartbeat subscription sent for symbols: {self._subscriptions}")
@@ -101,21 +152,14 @@ class AsyncWebSocket(BaseWebSocket):
         """
         await self._connect()
 
-        if isinstance(symbols, str):
-            symbols = [symbols]
-
-        self._subscriptions.update(symbols)
-
-        message = {"subscribe": list(self._subscriptions)}
-        await self._ws.send(json.dumps(message))
+        symbols = self._normalize_symbols(symbols)
+        await self._ws.send(self._subscribe_message(symbols))
 
         # Start heartbeat subscription task
         if self._heartbeat_task is None:
             self._heartbeat_task = asyncio.create_task(self._periodic_subscribe())
 
-        self.logger.info(f"Subscribed to symbols: {symbols}")
-        if self.verbose:
-            print(f"Subscribed to symbols: {symbols}")
+        self._info(f"Subscribed to symbols: {symbols}")
 
     async def unsubscribe(self, symbols: Union[str, List[str]]):
         """
@@ -126,17 +170,10 @@ class AsyncWebSocket(BaseWebSocket):
         """
         await self._connect()
 
-        if isinstance(symbols, str):
-            symbols = [symbols]
+        symbols = self._normalize_symbols(symbols)
+        await self._ws.send(self._unsubscribe_message(symbols))
 
-        self._subscriptions.difference_update(symbols)
-
-        message = {"unsubscribe": symbols}
-        await self._ws.send(json.dumps(message))
-
-        self.logger.info(f"Unsubscribed from symbols: {symbols}")
-        if self.verbose:
-            print(f"Unsubscribed from symbols: {symbols}")
+        self._info(f"Unsubscribed from symbols: {symbols}")
 
     async def listen(self, message_handler=None):
         """
@@ -146,62 +183,40 @@ class AsyncWebSocket(BaseWebSocket):
             message_handler (Optional[Callable[[dict], None]]): Optional function to handle received messages.
         """
         await self._connect()
-        self._message_handler = message_handler
-
-        self.logger.info("Listening for messages...")
-        if self.verbose:
-            print("Listening for messages...")
+        self._info("Listening for messages...")
 
         while True:
             try:
                 if self._ws is None:
                     # Connection was lost, open a new one and subscribe again
                     await self._connect()
-                    await self._ws.send(json.dumps({"subscribe": list(self._subscriptions)}))
+                    await self._ws.send(self._subscribe_message())
 
                 # The heartbeat stops on a failed send, e.g. after the connection dropped
                 if self._heartbeat_task is None or self._heartbeat_task.done():
                     self._heartbeat_task = asyncio.create_task(self._periodic_subscribe())
 
                 async for message in self._ws:
-                    message_json = json.loads(message)
-                    encoded_data = message_json.get("message", "")
-                    decoded_message = self._decode_message(encoded_data)
-
-                    if self._message_handler:
+                    decoded_message = self._decode_raw_message(message)
+                    if message_handler and inspect.iscoroutinefunction(message_handler):
                         try:
-                            if inspect.iscoroutinefunction(self._message_handler):
-                                await self._message_handler(decoded_message)
-                            else:
-                                self._message_handler(decoded_message)
-                        except Exception as handler_exception:
-                            if not YfConfig.debug.hide_exceptions:
-                                raise
-                            self.logger.error("Error in message handler: %s", handler_exception, exc_info=True)
-                            if self.verbose:
-                                print("Error in message handler:", handler_exception)
+                            await message_handler(decoded_message)
+                        except Exception as e:
+                            self._handle_handler_error(e)
                     else:
-                        print(decoded_message)
+                        self._dispatch_message(decoded_message, message_handler)
 
             except (KeyboardInterrupt, asyncio.CancelledError):
-                self.logger.info("WebSocket listening interrupted. Closing connection...")
-                if self.verbose:
-                    print("WebSocket listening interrupted. Closing connection...")
+                self._info("WebSocket listening interrupted. Closing connection...")
                 await self.close()
                 break
 
             except Exception as e:
-                if not YfConfig.debug.hide_exceptions:
-                    raise
-                self.logger.error("Error while listening to messages: %s", e, exc_info=True)
-                if self.verbose:
-                    print("Error while listening to messages: %s", e)
+                self._handle_stream_error("Error while listening to messages: %s", e)
 
             # Attempt to reconnect if connection drops, or if server closed
             # it normally ('async for' then ends without an error)
-            self.logger.info("Attempting to reconnect...")
-            if self.verbose:
-                print("Attempting to reconnect...")
+            self._info("Attempting to reconnect...")
             await asyncio.sleep(3)  # backoff
             if self._ws is not None:
                 await self._ws.close()
@@ -213,12 +228,9 @@ class AsyncWebSocket(BaseWebSocket):
             self._heartbeat_task.cancel()
             self._heartbeat_task = None
 
-        if self._ws is not None:  # and not self._ws.closed:
+        if self._ws is not None:
             await self._ws.close()
-            self._ws = None
-            self.logger.info("WebSocket connection closed.")
-            if self.verbose:
-                print("WebSocket connection closed.")
+            self._closed()
 
     async def __aenter__(self):
         await self._connect()
@@ -233,28 +245,13 @@ class WebSocket(BaseWebSocket):
     Synchronous WebSocket client for streaming real time pricing data.
     """
 
-    def __init__(self, url: str = "wss://streamer.finance.yahoo.com/?version=2", verbose=True):
-        """
-        Initialize the WebSocket client.
-
-        Args:
-            url (str): The WebSocket server URL. Defaults to Yahoo Finance's WebSocket URL.
-            verbose (bool): Flag to enable or disable print statements. Defaults to True.
-        """
-        super().__init__(url, verbose)
-
     def _connect(self):
         try:
             if self._ws is None:
                 self._ws = sync_connect(self.url)
-                self.logger.info("Connected to WebSocket.")
-                if self.verbose:
-                    print("Connected to WebSocket.")
+                self._info("Connected to WebSocket.")
         except Exception as e:
-            self.logger.error("Failed to connect to WebSocket: %s", e, exc_info=True)
-            if self.verbose:
-                print(f"Failed to connect to WebSocket: {e}")
-            self._ws = None
+            self._connection_failed(e)
             raise
 
     def subscribe(self, symbols: Union[str, List[str]]):
@@ -266,17 +263,10 @@ class WebSocket(BaseWebSocket):
         """
         self._connect()
 
-        if isinstance(symbols, str):
-            symbols = [symbols]
+        symbols = self._normalize_symbols(symbols)
+        self._ws.send(self._subscribe_message(symbols))
 
-        self._subscriptions.update(symbols)
-
-        message = {"subscribe": list(self._subscriptions)}
-        self._ws.send(json.dumps(message))
-
-        self.logger.info(f"Subscribed to symbols: {symbols}")
-        if self.verbose:
-            print(f"Subscribed to symbols: {symbols}")
+        self._info(f"Subscribed to symbols: {symbols}")
 
     def unsubscribe(self, symbols: Union[str, List[str]]):
         """
@@ -287,17 +277,10 @@ class WebSocket(BaseWebSocket):
         """
         self._connect()
 
-        if isinstance(symbols, str):
-            symbols = [symbols]
+        symbols = self._normalize_symbols(symbols)
+        self._ws.send(self._unsubscribe_message(symbols))
 
-        self._subscriptions.difference_update(symbols)
-
-        message = {"unsubscribe": symbols}
-        self._ws.send(json.dumps(message))
-
-        self.logger.info(f"Unsubscribed from symbols: {symbols}")
-        if self.verbose:
-            print(f"Unsubscribed from symbols: {symbols}")
+        self._info(f"Unsubscribed from symbols: {symbols}")
 
     def listen(self, message_handler: Optional[Callable[[dict], None]] = None):
         """
@@ -307,29 +290,12 @@ class WebSocket(BaseWebSocket):
             message_handler (Optional[Callable[[dict], None]]): Optional function to handle received messages.
         """
         self._connect()
-
-        self.logger.info("Listening for messages...")
-        if self.verbose:
-            print("Listening for messages...")
+        self._info("Listening for messages...")
 
         while True:
             try:
-                message = self._ws.recv()
-                message_json = json.loads(message)
-                encoded_data = message_json.get("message", "")
-                decoded_message = self._decode_message(encoded_data)
-
-                if message_handler:
-                    try:
-                        message_handler(decoded_message)
-                    except Exception as handler_exception:
-                        if not YfConfig.debug.hide_exceptions:
-                            raise
-                        self.logger.error("Error in message handler: %s", handler_exception, exc_info=True)
-                        if self.verbose:
-                            print("Error in message handler:", handler_exception)
-                else:
-                    print(decoded_message)
+                decoded_message = self._decode_raw_message(self._ws.recv())
+                self._dispatch_message(decoded_message, message_handler)
 
             except KeyboardInterrupt:
                 if self.verbose:
@@ -338,21 +304,14 @@ class WebSocket(BaseWebSocket):
                 break
 
             except Exception as e:
-                if not YfConfig.debug.hide_exceptions:
-                    raise
-                self.logger.error("Error while listening to messages: %s", e, exc_info=True)
-                if self.verbose:
-                    print("Error while listening to messages: %s", e)
+                self._handle_stream_error("Error while listening to messages: %s", e)
                 break
 
     def close(self):
         """Close the WebSocket connection."""
         if self._ws is not None:
             self._ws.close()
-            self._ws = None
-            self.logger.info("WebSocket connection closed.")
-            if self.verbose:
-                print("WebSocket connection closed.")
+            self._closed()
 
     def __enter__(self):
         self._connect()
