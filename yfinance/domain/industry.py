@@ -4,6 +4,7 @@ import pandas as _pd
 from typing import Dict, Optional
 
 from .. import utils
+from .._backend import DataFrameLike, df_to_backend
 from ..config import YfConfig
 from ..data import YfData
 
@@ -64,7 +65,7 @@ class Industry(Domain):
         return self._sector_name
     
     @property
-    def top_performing_companies(self) -> Optional[_pd.DataFrame]:
+    def top_performing_companies(self) -> Optional[DataFrameLike]:
         """
         Returns the top performing companies in the industry.
         
@@ -72,10 +73,10 @@ class Industry(Domain):
             Optional[pd.DataFrame]: DataFrame containing top performing companies.
         """
         self._ensure_fetched(self._top_performing_companies)
-        return self._top_performing_companies
+        return df_to_backend(self._top_performing_companies, index_as_column='symbol')
     
     @property
-    def top_growth_companies(self) -> Optional[_pd.DataFrame]:
+    def top_growth_companies(self) -> Optional[DataFrameLike]:
         """
         Returns the top growth companies in the industry.
         
@@ -83,7 +84,7 @@ class Industry(Domain):
             Optional[pd.DataFrame]: DataFrame containing top growth companies.
         """
         self._ensure_fetched(self._top_growth_companies)
-        return self._top_growth_companies
+        return df_to_backend(self._top_growth_companies, index_as_column='symbol')
     
     def _parse_top_performing_companies(self, top_performing_companies: Dict) -> Optional[_pd.DataFrame]:
         """

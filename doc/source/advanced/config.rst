@@ -55,6 +55,22 @@ Debug
 
      yf.config.debug.logging = True
 
+DataFrame
+---------
+
+* **backend** - Use ``"pandas"`` (default) or ``"polars"`` (requires the ``polars`` extra).
+
+  .. code-block:: python
+
+     yf.config.dataframe.backend = "polars"
+
+  With Polars, the index becomes a column, except for the default unnamed
+  ``RangeIndex``, which is dropped. Series become two-column DataFrames.
+  ``download()`` returns long-form data with a ``Ticker`` column and one
+  row per timestamp and ticker. Fetching and conversion are eager; call
+  ``.lazy()`` on a returned DataFrame to start a lazy query.
+  For ``option_chain(tz=...)``, use an IANA name like ``Asia/Kolkata`` instead of a fixed offset like ``+05:30``.
+
 Locale
 ------
 
