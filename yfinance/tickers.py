@@ -22,7 +22,7 @@
 from __future__ import print_function
 
 from . import Ticker, multi
-from ._backend import DataFrameLike, df_to_backend
+from ._backend import DataFrameLike, current_backend, df_to_backend
 from .live import WebSocket
 from .data import YfData
 from .const import period_default
@@ -67,7 +67,8 @@ class Tickers:
                  threads=True, group_by='column', progress=True,
                  timeout=10, **kwargs):
 
-        data = multi._download_impl(multi._DownloadCtx(), self.symbols,
+        backend = current_backend()
+        data = multi._download_impl(multi._DownloadCtx(), self.symbols, backend=backend,
                                     start=start, end=end,
                                     actions=actions,
                                     auto_adjust=auto_adjust,
@@ -84,11 +85,11 @@ class Tickers:
         for symbol in self.symbols:
             self.tickers.get(symbol, {})._history = data[symbol]
 
-        if group_by == 'column':
+        if group_by == 'column' and backend == 'pandas':
             data.columns = data.columns.swaplevel(0, 1)
             data = data.sort_index(level=0, axis=1)
 
-        return df_to_backend(data)
+        return df_to_backend(data, backend=backend)
 
     @property
     def info(self) -> dict:

@@ -20,12 +20,10 @@
 #
 
 import json as _json
-from typing import Any
-
 import pandas as pd
 
 from . import utils
-from ._backend import df_to_backend
+from ._backend import DataFrameLike, df_to_backend
 from .config import YfConfig
 from .const import _QUERY1_URL_
 from .data import YfData
@@ -97,7 +95,7 @@ class Lookup:
         return data
 
     @staticmethod
-    def _parse_response(response: dict) -> Any:
+    def _parse_response(response: dict) -> DataFrameLike:
         finance = response.get("finance", {})
         result = finance.get("result", [])
         result = result[0] if len(result) > 0 else {}
@@ -107,10 +105,10 @@ class Lookup:
             return df_to_backend(pd.DataFrame())
         return df_to_backend(df.set_index("symbol"), index_as_column="symbol")
 
-    def _get_data(self, lookup_type: str, count: int = 25) -> Any:
+    def _get_data(self, lookup_type: str, count: int = 25) -> DataFrameLike:
         return self._parse_response(self._fetch_lookup(lookup_type, count))
 
-    def get_all(self, count=25) -> Any:
+    def get_all(self, count=25) -> DataFrameLike:
         """
         Returns all available financial instruments.
 
@@ -119,7 +117,7 @@ class Lookup:
         """
         return self._get_data("all", count)
 
-    def get_stock(self, count=25) -> Any:
+    def get_stock(self, count=25) -> DataFrameLike:
         """
         Returns stock related financial instruments.
 
@@ -128,7 +126,7 @@ class Lookup:
         """
         return self._get_data("equity", count)
 
-    def get_mutualfund(self, count=25) -> Any:
+    def get_mutualfund(self, count=25) -> DataFrameLike:
         """
         Returns mutual funds related financial instruments.
 
@@ -137,7 +135,7 @@ class Lookup:
         """
         return self._get_data("mutualfund", count)
 
-    def get_etf(self, count=25) -> Any:
+    def get_etf(self, count=25) -> DataFrameLike:
         """
         Returns ETFs related financial instruments.
 
@@ -146,7 +144,7 @@ class Lookup:
         """
         return self._get_data("etf", count)
 
-    def get_index(self, count=25) -> Any:
+    def get_index(self, count=25) -> DataFrameLike:
         """
         Returns Indices related financial instruments.
 
@@ -155,7 +153,7 @@ class Lookup:
         """
         return self._get_data("index", count)
 
-    def get_future(self, count=25) -> Any:
+    def get_future(self, count=25) -> DataFrameLike:
         """
         Returns Futures related financial instruments.
 
@@ -164,7 +162,7 @@ class Lookup:
         """
         return self._get_data("future", count)
 
-    def get_currency(self, count=25) -> Any:
+    def get_currency(self, count=25) -> DataFrameLike:
         """
         Returns Currencies related financial instruments.
 
@@ -173,7 +171,7 @@ class Lookup:
         """
         return self._get_data("currency", count)
 
-    def get_cryptocurrency(self, count=25) -> Any:
+    def get_cryptocurrency(self, count=25) -> DataFrameLike:
         """
         Returns Cryptocurrencies related financial instruments.
 
@@ -183,41 +181,41 @@ class Lookup:
         return self._get_data("cryptocurrency", count)
 
     @property
-    def all(self) -> Any:
+    def all(self) -> DataFrameLike:
         """Returns all available financial instruments."""
         return self._get_data("all")
 
     @property
-    def stock(self) -> Any:
+    def stock(self) -> DataFrameLike:
         """Returns stock related financial instruments."""
         return self._get_data("equity")
 
     @property
-    def mutualfund(self) -> Any:
+    def mutualfund(self) -> DataFrameLike:
         """Returns mutual funds related financial instruments."""
         return self._get_data("mutualfund")
 
     @property
-    def etf(self) -> Any:
+    def etf(self) -> DataFrameLike:
         """Returns ETFs related financial instruments."""
         return self._get_data("etf")
 
     @property
-    def index(self) -> Any:
+    def index(self) -> DataFrameLike:
         """Returns Indices related financial instruments."""
         return self._get_data("index")
 
     @property
-    def future(self) -> Any:
+    def future(self) -> DataFrameLike:
         """Returns Futures related financial instruments."""
         return self._get_data("future")
 
     @property
-    def currency(self) -> Any:
+    def currency(self) -> DataFrameLike:
         """Returns Currencies related financial instruments."""
         return self._get_data("currency")
 
     @property
-    def cryptocurrency(self) -> Any:
+    def cryptocurrency(self) -> DataFrameLike:
         """Returns Cryptocurrencies related financial instruments."""
         return self._get_data("cryptocurrency")

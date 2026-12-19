@@ -154,7 +154,7 @@ class TickerBase:
 
     @utils.log_indent_decorator
     def history(self, *args, **kwargs) -> DataFrameLike:
-        return df_to_backend(self._history_pd(*args, **kwargs))
+        return df_to_backend(self._lazy_load_price_history().history(*args, **kwargs))
 
     def _history_pd(self, *args, **kwargs) -> pd.DataFrame:
         # Internal consumers (download, fast_info) need pandas whatever the backend.
@@ -274,7 +274,7 @@ class TickerBase:
         data = self._quote.top_analysts
         if as_dict:
             return data.to_dict()
-        return data
+        return df_to_backend(data, index_as_column='Firm')
 
     def get_calendar(self) -> dict:
         return self._quote.calendar
@@ -289,7 +289,7 @@ class TickerBase:
         data = self._quote.corporate_actions
         if as_dict:
             return data.to_dict()
-        return data
+        return df_to_backend(data, index_as_column='Date')
 
     def get_sec_filings(self) -> dict:
         return self._quote.sec_filings
@@ -298,7 +298,7 @@ class TickerBase:
         data = self._holders.major
         if as_dict:
             return data.to_dict()
-        return df_to_backend(data)
+        return df_to_backend(data, index_as_column='Breakdown')
 
     def get_institutional_holders(self, as_dict=False):
         data = self._holders.institutional
@@ -363,7 +363,7 @@ class TickerBase:
                 The ``valuation`` property uses this default — call the method
                 form to control ``periods``.
         """
-        return df_to_backend(self._quote.get_valuation_measures(freq, periods))
+        return df_to_backend(self._quote.get_valuation_measures(freq, periods), index_as_column='metric')
 
     def get_sustainability(self, as_dict=False):
         data = self._quote.sustainability
@@ -565,7 +565,7 @@ class TickerBase:
     def get_splits(self, period="max") -> SeriesLike:
         return series_to_backend(self._lazy_load_price_history().get_splits(period=period), index_as_column='Date', value_name='Stock Splits')
 
-    def get_actions(self, period="max") -> SeriesLike:
+    def get_actions(self, period="max") -> DataFrameLike:
         return series_to_backend(self._lazy_load_price_history().get_actions(period=period), index_as_column='Date')
 
     def get_shares(self, as_dict=False) -> Union[DataFrameLike, dict]:
@@ -576,7 +576,7 @@ class TickerBase:
 
     def get_shares_full(self, start=None, end=None) -> Optional[SeriesLike]:
         shares = self._get_shares_full(start, end)
-        return None if shares is None else series_to_backend(shares, index_as_column='Date', value_name='Shares')
+        return series_to_backend(shares, index_as_column='Date', value_name='Shares')
 
     @utils.log_indent_decorator
     def _get_shares_full(self, start=None, end=None) -> Optional[pd.Series]:
@@ -834,7 +834,7 @@ class TickerBase:
         if (limit, offset) not in self._earnings_dates:
             self._earnings_dates[(limit, offset)] = self._get_earnings_dates_using_scrape(limit, offset)
         df = self._earnings_dates[(limit, offset)]
-        return None if df is None else df_to_backend(df, index_as_column='Earnings Date')
+        return df_to_backend(df, index_as_column='Earnings Date')
 
     @utils.log_indent_decorator
     def _get_earnings_dates_using_scrape(self, limit = 12, offset = 0) -> Optional[pd.DataFrame]:

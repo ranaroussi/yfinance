@@ -26,14 +26,13 @@ import os
 import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Union
 
 import pandas as _pd
 import numpy as _np
 from ._http import new_session
 
 from . import Ticker, utils
-from ._backend import df_to_backend
+from ._backend import DataFrameLike, current_backend, df_to_backend
 from .data import YfData
 from .config import YfConfig
 from .const import period_default
@@ -75,7 +74,7 @@ def download(tickers, start=None, end=None, actions=False, threads=True,
              ignore_tz=None, group_by='column', auto_adjust=True, back_adjust=False,
              repair=False, keepna=False, progress=True, period=period_default, interval="1d",
              prepost=False, rounding=False, timeout=10, session=None,
-             multi_level_index=True) -> Union[_pd.DataFrame, None]:
+             multi_level_index=True) -> DataFrameLike:
     """
     Download yahoo tickers
     :Parameters:
@@ -132,27 +131,28 @@ def download(tickers, start=None, end=None, actions=False, threads=True,
         multi_level_index: bool
             Optional. Always return a MultiIndex DataFrame? Default is True
     """
-    if repair:
-        # Raise once here, else every ticker fails in its thread and
-        # download() returns an empty table.
-        utils.require_repair_dependencies()
-
+    backend = current_backend()
     data = _download_impl(
         _DownloadCtx(),
-        tickers, start=start, end=end, actions=actions, threads=threads,
+        tickers, backend=backend, start=start, end=end, actions=actions, threads=threads,
         ignore_tz=ignore_tz, group_by=group_by, auto_adjust=auto_adjust,
         back_adjust=back_adjust, repair=repair, keepna=keepna, progress=progress,
         period=period, interval=interval, prepost=prepost, rounding=rounding,
         timeout=timeout, session=session, multi_level_index=multi_level_index,
     )
-    return df_to_backend(data)
+    return df_to_backend(data, backend=backend)
 
 
-def _download_impl(ctx, tickers, start=None, end=None, actions=False, threads=True,
+def _download_impl(ctx, tickers, backend, start=None, end=None, actions=False, threads=True,
                    ignore_tz=None, group_by='column', auto_adjust=True, back_adjust=False,
                    repair=False, keepna=False, progress=True, period=period_default, interval="1d",
                    prepost=False, rounding=False, timeout=10, session=None,
                    multi_level_index=True):
+    if repair:
+        # Raise once here, else every ticker fails in its thread and
+        # download() returns an empty table.
+        utils.require_repair_dependencies()
+
     logger = utils.get_yf_logger()
     session = session or new_session()
 
@@ -178,9 +178,10 @@ def _download_impl(ctx, tickers, start=None, end=None, actions=False, threads=Tr
             isin = ticker
             ticker = utils.get_ticker_by_isin(ticker)
             ctx.isins[ticker] = isin
-        _tickers_.append(ticker)
+        _tickers_.append(ticker.upper())
 
-    tickers = list(set([t.upper() for t in _tickers_]))
+    polars = backend == 'polars'
+    tickers = list(dict.fromkeys(_tickers_) if polars else set(_tickers_))
 
     if progress:
         ctx.progress_bar = utils.ProgressBar(len(tickers), 'completed')
@@ -224,20 +225,22 @@ def _download_impl(ctx, tickers, start=None, end=None, actions=False, threads=Tr
             if df is not None and df.shape[0] > 0:
                 df.index = df.index.tz_localize(None)
     ctx.dfs = reindex_dfs(ctx.dfs, ignore_tz)
-    try:
-        data = _pd.concat(ctx.dfs.values(), axis=1, sort=True,
-                          keys=ctx.dfs.keys(), names=['Ticker', 'Price'])
-    except Exception:
-        data = _pd.concat(ctx.dfs.values(), axis=1, sort=True,
-                          keys=ctx.dfs.keys(), names=['Ticker', 'Price'])
+    # Long-form output follows the request, not thread completion or column sort order.
+    keys = tickers if polars else ctx.dfs.keys()
+    data = _pd.concat(ctx.dfs, axis=1, sort=True, keys=keys, names=['Ticker', 'Price'])
     data = data.rename(columns=ctx.isins)
+
+    if polars:
+        if data.empty:
+            data.index.name = 'Datetime' if interval[-1] in ('m', 'h') else 'Date'
+        return data
 
     if group_by == 'column' and isinstance(data.columns, _pd.MultiIndex):
         data.columns = data.columns.swaplevel(0, 1)
         data = data.sort_index(level=0, axis=1)
 
     if not multi_level_index and len(tickers) == 1:
-        data = data.droplevel(0 if group_by == 'ticker' else 1, axis=1).rename_axis(None, axis=1)
+        data = data.droplevel('Ticker', axis=1).rename_axis(None, axis=1)
 
     return data
 

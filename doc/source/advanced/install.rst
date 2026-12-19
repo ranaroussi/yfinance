@@ -7,6 +7,12 @@ Price repair (``repair=True``) needs ``scipy`` and ``scikit-learn``. They are no
 
     pip install "yfinance[repair]"
 
+For Polars output, install the ``polars`` extra:
+
+.. code-block:: bash
+
+    pip install "yfinance[polars]"
+
 To install without ``curl_cffi`` for requests fallback:
 
 .. code-block:: bash

@@ -359,16 +359,25 @@ class TestRepairDependencies(unittest.TestCase):
 
     def test_download_raises_instead_of_returning_empty(self):
         with patch("importlib.util.find_spec", _find_spec_without("scipy", "sklearn")), \
-                patch("yfinance.multi._download_impl") as mock_impl:
+                patch("yfinance.Ticker._history_pd") as history:
             with self.assertRaises(ImportError):
                 yf.download("MSFT", period="5d", repair=True, progress=False)
-        mock_impl.assert_not_called()
+        history.assert_not_called()
+
+    def test_tickers_download_raises_before_fetching(self):
+        with patch("yfinance.utils.require_repair_dependencies", side_effect=ImportError), \
+                patch("yfinance.Ticker._history_pd") as history:
+            with self.assertRaises(ImportError):
+                yf.Tickers("AAA BBB").download(repair=True, progress=False)
+        history.assert_not_called()
 
     def test_no_check_without_repair(self):
+        prices = pd.DataFrame({"Close": [123.0]}, index=pd.DatetimeIndex(["2025-01-02"], name="Date"))
         with patch("importlib.util.find_spec", _find_spec_without("scipy", "sklearn")), \
-                patch("yfinance.multi._download_impl", return_value="sentinel") as mock_impl:
-            self.assertEqual(yf.download("MSFT", period="5d", progress=False), "sentinel")
-        mock_impl.assert_called_once()
+                patch("yfinance.Ticker._history_pd", return_value=prices):
+            out = yf.download("MSFT", period="5d", progress=False, multi_level_index=False)
+        assert isinstance(out, pd.DataFrame)
+        pd.testing.assert_frame_equal(out, prices)
 
 
 if __name__ == "__main__":

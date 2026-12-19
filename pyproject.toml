@@ -51,7 +51,7 @@ repair = [
     "scikit-learn>=1.0"
 ]
 polars = [
-    "polars>=1.0",
+    "polars>=1.1",
     # polars.from_pandas() needs pyarrow for tz-aware datetimes
     "pyarrow>=7.0"
 ]

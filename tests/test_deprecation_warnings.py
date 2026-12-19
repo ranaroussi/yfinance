@@ -10,6 +10,7 @@ To run from commandline:
 """
 import unittest
 import warnings
+from unittest.mock import patch
 
 import yfinance as yf
 from yfinance import utils
@@ -42,6 +43,16 @@ class TestDeprecationWarningStacklevel(unittest.TestCase):
             self._assert_points_here(caught)
         finally:
             yf.config.network.retries = old
+
+    def test_history_raise_errors(self):
+        ticker = yf.Ticker("AAA")
+        with patch.object(ticker, "_get_ticker_tz", return_value="UTC"), \
+                patch("yfinance.data.YfData.get", side_effect=TimeoutError), \
+                warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with self.assertRaises(TimeoutError):
+                ticker.history(period="5d", raise_errors=True)
+        self._assert_points_here(caught)
 
     def test_enable_debug_mode(self):
         try:

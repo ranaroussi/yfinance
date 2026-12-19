@@ -26,7 +26,7 @@ from collections import namedtuple as _namedtuple
 
 import pandas as _pd
 
-from ._backend import DataFrameLike, SeriesLike, df_to_backend
+from ._backend import DataFrameLike, SeriesLike, current_backend, df_to_backend
 from .base import TickerBase
 from .config import YfConfig
 from .const import _BASE_URL_
@@ -63,7 +63,7 @@ class Ticker(TickerBase):
             return dict(**opt[0],underlying=self._underlying) if len(opt) > 0 else {}
         return {}
 
-    def _options2df(self, opt: List[Dict[str, Any]], tz: Union[str, Any, None] = None) -> DataFrameLike:
+    def _options2df(self, opt: List[Dict[str, Any]], tz: Union[str, Any, None] = None) -> _pd.DataFrame:
         data = _pd.DataFrame(opt).reindex(columns=[
             'contractSymbol',
             'lastTradeDate',
@@ -84,9 +84,10 @@ class Ticker(TickerBase):
             data['lastTradeDate'], unit='s', utc=True)
         if tz is not None:
             data['lastTradeDate'] = data['lastTradeDate'].dt.tz_convert(tz)
-        return df_to_backend(data)
+        return data
 
     def option_chain(self, date: Optional[str] = None, tz: Union[str, Any, None] = None) -> OptionsTuple:
+        backend = current_backend()
         if date is None:
             options = self._download_options()
         else:
@@ -111,8 +112,8 @@ class Ticker(TickerBase):
             })
 
         return OptionsTuple(**{
-            "calls": self._options2df(options['calls'], tz=tz),
-            "puts": self._options2df(options['puts'], tz=tz),
+            "calls": df_to_backend(self._options2df(options['calls'], tz=tz), backend=backend),
+            "puts": df_to_backend(self._options2df(options['puts'], tz=tz), backend=backend),
             "underlying": options['underlying']
         })
 
@@ -186,7 +187,7 @@ class Ticker(TickerBase):
         return self.get_calendar()
 
     @property
-    def corporate_actions(self) -> _pd.DataFrame:
+    def corporate_actions(self) -> DataFrameLike:
         return self.get_corporate_actions()
 
     @property
@@ -206,7 +207,7 @@ class Ticker(TickerBase):
         return self.get_upgrades_downgrades()
 
     @property
-    def top_analysts(self):
+    def top_analysts(self) -> DataFrameLike:
         return self.get_top_analysts()
 
     @property

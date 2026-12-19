@@ -85,6 +85,7 @@ class TestDownloadThreadSafety(unittest.TestCase):
             df = yf.download(tickers, threads=2, progress=False)
 
         self.assertLessEqual(state['peak'], 2)
+        assert isinstance(df, pd.DataFrame)
         self.assertEqual(set(df.columns.get_level_values('Ticker')), set(tickers))
 
     def test_default_threads_when_cpu_count_unknown(self):
@@ -103,6 +104,7 @@ class TestDownloadThreadSafety(unittest.TestCase):
              patch('yfinance.multi.os.cpu_count', return_value=None):
             df = yf.download(tickers, threads=True, progress=False)
 
+        assert isinstance(df, pd.DataFrame)
         self.assertEqual(set(df.columns.get_level_values('Ticker')), set(tickers))
 
 
@@ -171,7 +173,7 @@ class TestTickersAttributes(unittest.TestCase):
         with fake.patch():
             cal = yf.Tickers('AAPL MSFT SPY').calendar
 
-        self.assertIsInstance(cal, pd.DataFrame)
+        assert isinstance(cal, pd.DataFrame)
         self.assertEqual(cal.index.name, 'Ticker')
         self.assertEqual(cal.index.tolist(), ['AAPL', 'MSFT', 'SPY'])
         self.assertEqual(cal.loc['MSFT', 'Earnings Average'], 4.72)
