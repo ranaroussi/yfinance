@@ -670,6 +670,10 @@ class PriceHistory:
                 # Because converting to Int, need to handle NaNs
                 df.loc[f_na, 'Volume'] = 0
 
+            # Must be before _fix_bad_div_adjust(), because next to an ex-date
+            # it mistakes a gap in 'Adj Close' for a bad dividend adjustment.
+            df = self._fix_missing_adj_close(df, interval)
+
             if '=' not in self.ticker:
                 df = self._fix_unexplained_level_shifts(df, interval, tz_exchange)
             df = self._fix_bad_div_adjust(df, interval, prepost, currency)
@@ -1340,7 +1344,9 @@ class PriceHistory:
                     # Assume 'Adj Close' also corrupted, easier than detecting whether true
                     df_v2.loc[dt, "Adj Close"] = df_new_row["Adj Close"]
                 elif "Adj Close" in bad_fields:
-                    df_v2.loc[dt, "Adj Close"] = df_new_row["Adj Close"]
+                    # Close is good, so only take the adjustment from the finer data:
+                    # its last close can be an after-hours trade.
+                    df_v2.loc[dt, "Adj Close"] = df_v2.loc[dt, "Close"] * df_new_row["Adj Close"] / df_new_row["Close"]
                 if "Volume" in bad_fields:
                     df_v2.loc[dt, "Volume"] = df_new_row["Volume"].round().astype('int')
                 df_v2.loc[dt, "Repaired?"] = True
@@ -1896,6 +1902,62 @@ class PriceHistory:
             df['Adj'] = df['Adj'].round(4)
         else:
             df = df.drop('Adj', axis=1)
+
+        return df
+
+    @utils.log_indent_decorator
+    def _fix_missing_adj_close(self, df, interval):
+        # Sometimes Yahoo returns a good Close but no Adj Close.
+        # The adjustment (Adj Close / Close) only changes on ex-dates, so copy it
+        # from another row between the same two ex-dates. This doesn't use the
+        # dividend, so _fix_bad_div_adjust() can still detect if that is wrong.
+        # Not part of _fix_bad_div_adjust(), because that skips data without
+        # dividends or with capital gains.
+
+        close = df['Close'].where(df['Close'] > 0)
+        f_missing = close.notna() & (df['Adj Close'].isna() | (df['Adj Close'] == 0))
+        if not f_missing.any():
+            return df
+
+        # Don't copy from a row with bad prices
+        f_good = ~f_missing & np.isfinite(df['Adj Close']) & df['Close'].between(df['Low'], df['High'])
+        adj = (df['Adj Close'] / close).where(f_good)
+        distributions = df['Dividends']
+        if 'Capital Gains' in df.columns:
+            distributions = distributions + df['Capital Gains']
+        ex_period = (distributions != 0).cumsum()
+        adj = adj.groupby(ex_period).bfill()
+        adj = adj.groupby(ex_period).ffill()
+
+        if adj[f_missing].isna().any():
+            # No good row between two ex-dates.
+            # If data reaches the latest session, then adjustment after last ex-date is 1.
+            market_time = (self._history_metadata or {}).get('regularMarketTime')
+            if market_time is not None and df.index[-1].date() >= market_time.date():
+                adj = adj.mask(adj.isna() & (ex_period == ex_period.iloc[-1]), 1.0)
+
+            # Otherwise must trust the dividend:
+            #   adj[before ex-date] = adj[ex-date] * (1 - dividend / close[before ex-date])
+            # so adj * cumprod(factor) is constant.
+            close_before = close.ffill().shift()
+            # A dividend can't exceed the price, so must be a 100x error
+            distributions = distributions.where(distributions < close_before, distributions / 100)
+            factor = 1 - distributions / close_before
+            cum_factor = factor.where(factor > 0, 1.0).cumprod()
+            adj_estimate = (adj * cum_factor).bfill().ffill() / cum_factor
+            # Adjustment never decreases over time and is at most 1, else dividend is wrong
+            adj = adj.fillna(adj_estimate.clip(lower=adj.ffill().fillna(0.0), upper=1.0))
+
+        df = df.copy()
+        # If can't repair then set to NaN, because later repairs can mistake 0 for a 100x error
+        df.loc[f_missing, 'Adj Close'] = (close * adj)[f_missing]
+        f_fixed = f_missing & adj.notna()
+        if f_fixed.any():
+            if 'Repaired?' not in df.columns:
+                df['Repaired?'] = False
+            df.loc[f_fixed, 'Repaired?'] = True
+            log_extras = {'yf_cat': 'repair-missing-adj-close', 'yf_interval': interval, 'yf_symbol': self.ticker}
+            utils.get_yf_logger().info(f"Repaired {f_fixed.sum()} missing Adj Close", extra=log_extras)
 
         return df
 

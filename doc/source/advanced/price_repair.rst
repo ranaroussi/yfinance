@@ -34,6 +34,12 @@ Note: ``Repaired?`` is NOT set to ``True`` because fix only changes ``Adj Close`
 
    ..
 
+Missing Adj Close
+-----------------
+
+If ``Close`` is good but ``Adj Close`` is missing, then copy the adjustment (``Adj Close`` / ``Close``) from another row between the same two ex-dividend dates.
+If there is no such row, then calculate it from the dividend.
+
 Missing split adjustment
 ------------------------
 

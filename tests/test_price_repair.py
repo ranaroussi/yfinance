@@ -421,43 +421,26 @@ class TestPriceRepair(unittest.TestCase):
         self.assertTrue("Repaired?" in repaired_df.columns)
         self.assertFalse(repaired_df["Repaired?"].isna().any())
 
-    def test_repair_zeroes_daily_adjClose(self):
-        # Test that 'Adj Close' is reconstructed correctly,
-        # particularly when a dividend occurred within 1 day.
+    def test_repair_zeroes_daily_adjClose_from_hourly(self):
+        # Without any daily Adj Close, the adjustment comes from hourly data. Its last
+        # close is an after-hours trade, so must not replace the good daily Close.
+        tz = "America/New_York"
+        days = _pd.date_range(end=_pd.Timestamp.now(tz).normalize() - _pd.offsets.BDay(5), periods=2, freq="B")
+        daily = _pd.DataFrame({"Open": [100.0, 90.0], "High": [102.0, 92.0], "Low": [94.0, 88.0], "Close": [100.0, 90.0],
+                               "Adj Close": 0.0, "Volume": 1000, "Dividends": [0.0, 10.0], "Stock Splits": 0.0}, index=days)
+        hourly_close = [100.0, 95.0, 90.0, 91.0]
+        hourly = _pd.DataFrame({"Open": hourly_close, "High": [102.0, 95.0, 92.0, 91.0], "Low": [94.0, 95.0, 88.0, 91.0],
+                                "Close": hourly_close, "Adj Close": [90.0, 85.5, 90.0, 91.0], "Volume": [1000, 0, 1000, 0],
+                                "Dividends": [0.0, 0.0, 10.0, 0.0], "Stock Splits": 0.0, "Repaired?": False},
+                               index=days.repeat(2) + _pd.to_timedelta([15, 19, 15, 19], unit="h"))
 
-        tkr = 'JPM'
+        hist = PriceHistory(None, "TEST", tz, session=object())
+        with mock.patch.object(hist, "history", return_value=hourly):
+            repaired = hist._fix_zeroes(daily, "1d", tz, prepost=False)
 
-        dat = yf.Ticker(tkr, session=self.session)
-        df = dat.history(period='2y', auto_adjust=False)
-        f_div = df['Dividends']>0
-        idx_second_div = _np.where(f_div)[0][1]
-        df = df.iloc[idx_second_div-2:idx_second_div+3]
-
-        tz_exchange = dat.fast_info["timezone"]
-        hist = dat._lazy_load_price_history()
-
-        rtol = 5e-3
-        for i in [0, 1, 2]:
-            df_slice = df.iloc[i:i+3].copy()
-            for j in range(3):
-                df_slice_bad = df_slice.copy()
-                df_slice_bad.loc[df_slice_bad.index[j], "Adj Close"] = 0.0
-
-                df_slice_bad_repaired = hist._fix_zeroes(df_slice_bad, "1d", tz_exchange, prepost=False)
-                for c in ["Close", "Adj Close"]:
-                    try:
-                        self.assertTrue(_np.isclose(df_slice_bad_repaired[c], df_slice[c], rtol=rtol).all())
-                    except Exception:
-                        df_slice_bad['Adj'] = df_slice_bad['Adj Close'] / df_slice_bad['Close']
-                        df_slice_bad_repaired['Adj'] = df_slice_bad_repaired['Adj Close'] / df_slice_bad_repaired['Close']
-                        df_slice['Adj'] = df_slice['Adj Close'] / df_slice['Close']
-                        print(f"# column={c}, i={i}, j={j}")
-                        print("# bad:") ; print(df_slice_bad[['Close', 'Adj Close', 'Adj', 'Dividends']])
-                        print("# repaired:") ; print(df_slice_bad_repaired[['Close', 'Adj Close', 'Adj', 'Dividends']])
-                        print("# correct:") ; print(df_slice[['Close', 'Adj Close', 'Adj', 'Dividends']])
-                        raise
-                self.assertTrue("Repaired?" in df_slice_bad_repaired.columns)
-                self.assertFalse(df_slice_bad_repaired["Repaired?"].isna().any())
+        self.assertEqual(repaired["Close"].tolist(), [100.0, 90.0])
+        _np.testing.assert_allclose(repaired["Adj Close"], [90.0, 90.0])
+        self.assertTrue(repaired["Repaired?"].all())
 
     def test_repair_zeroes_hourly(self):
         tkr = 'JPM'
@@ -958,6 +941,121 @@ class TestPriceRepairLevelShift(unittest.TestCase):
             self.assertTrue(_np.isclose(repaired_df[c], df_good[c], equal_nan=True).all())
         if 'Repaired?' in repaired_df.columns:
             self.assertFalse(repaired_df['Repaired?'].any())
+
+
+class TestRepairMissingAdjClose(unittest.TestCase):
+    # Offline: run history(repair=True) on a Yahoo response with some Adj Close missing.
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dp = os.path.dirname(__file__)
+
+    def _load(self, name, tz):
+        df = _pd.read_csv(os.path.join(self.dp, "data", name + ".csv"), index_col=0)
+        df.index = _pd.to_datetime(df.index, utc=True).tz_convert(tz)
+        return df
+
+    def _repair(self, df, tz, currency, gaps, missing):
+        ts = [int(dt.timestamp()) for dt in df.index]
+        adj_close = [missing if i in gaps else x for i, x in enumerate(df["Adj Close"])]
+        chart = {"chart": {"error": None, "result": [{
+            "meta": {"currency": currency, "instrumentType": "EQUITY",
+                     "exchangeTimezoneName": tz, "priceHint": 2, "validRanges": ["max"]},
+            "timestamp": ts,
+            "events": {"dividends": {str(t): {"amount": div, "date": t}
+                                     for t, div in zip(ts, df["Dividends"]) if div != 0}},
+            "indicators": {"quote": [{c.lower(): df[c].tolist() for c in ["Open", "High", "Low", "Close", "Volume"]}],
+                           "adjclose": [{"adjclose": adj_close}]}}]}}
+        data = mock.Mock()
+        data.get.return_value.text = ""
+        data.get.return_value.json.return_value = chart
+        data.cache_get = data.get
+
+        ph = PriceHistory(data, "TEST", tz, session=object())
+        repaired = ph.history(start=df.index[0], end=df.index[-1] + _pd.Timedelta(days=1), repair=True, auto_adjust=False)
+        self.assertEqual(data.get.call_count, 1, "Should not need finer-grained data")
+        return repaired
+
+    def _check(self, df_bad, df_correct, tz, currency, all_gaps):
+        for gaps in all_gaps:
+            for missing in [None, 0.0]:
+                with self.subTest(gaps=gaps, missing=missing):
+                    repaired = self._repair(df_bad, tz, currency, gaps, missing)
+                    for c in ["Open", "High", "Low", "Close", "Adj Close", "Volume", "Dividends"]:
+                        _np.testing.assert_allclose(repaired[c], df_correct[c], rtol=1e-6, err_msg=c)
+                    self.assertTrue(repaired["Repaired?"].iloc[gaps].all())
+
+    def test_ex_date(self):
+        # A gap next to CALM's 2024-01-30 ex-date must not look like a bad
+        # dividend adjustment, which would rescale earlier rows.
+        tz = "America/New_York"
+        df = self._load("CALM-1d-no-bad-divs", tz).loc["2024-01-25":"2024-02-01"]
+        # [0, 1, 2] and [3, 4, 5] leave no good row on one side of the ex-date
+        self._check(df, df, tz, "USD", [[0], [2], [3], [4], [5], [2, 3], [0, 1, 2], [3, 4, 5]])
+
+    def test_dividend_missing_from_adj_close(self):
+        # Yahoo did not apply 8TRA's dividend to Adj Close. A gap must not hide that.
+        tz = "Europe/Berlin"
+        df_bad = self._load("8TRA-DE-1d-missing-div-adjust", tz)
+        df_correct = self._load("8TRA-DE-1d-missing-div-adjust-fixed", tz)
+        all_gaps = [[0], [1], [2], [3], [4], [1, 2], [0, 1], [2, 3, 4]]
+        self._check(df_bad, df_correct, tz, "EUR", all_gaps)
+
+        # Same but dividend also 100x too big, more than the price
+        df_bad["Dividends"] *= 100
+        self._check(df_bad, df_correct, tz, "EUR", all_gaps)
+
+    def test_no_dividend(self):
+        # The dividend repair does nothing without dividends, but the gap still needs filling.
+        tz = "America/New_York"
+        df = self._load("CALM-1d-no-bad-divs", tz).loc["2024-01-31":"2024-02-01"]
+        self._check(df, df, tz, "USD", [[0], [1]])
+
+    def test_fix_missing_adj_close(self):
+        nan, inf = _np.nan, _np.inf
+        # name: Close, Adj Close, Dividends, Capital Gains, expected Adj Close
+        cases = {
+            "capital gains": ([10, 8], [nan, 8], [0, 1], [0, 1], [8, 8]),
+            "only capital gains": ([10, 9], [nan, 9], [0, 0], [0, 1], [9, 9]),
+            "100x dividend": ([10, 9], [nan, 9], [0, 100], [0, 0], [9, 9]),
+            "impossible dividend": ([10, 9], [nan, 9], [0, 2000], [0, 0], [10, 9]),
+            "dividend in pence but price in pounds": ([10, 10, 10], [9, nan, 10], [0, 8, 8], [0, 0, 0], [9, 9, 10]),
+            "no Close before ex-date": ([10, nan, 9], [nan, nan, 9], [0, 0, 1], [0, 0, 0], [9, nan, 9]),
+            "zero Close before ex-date": ([10, 0, 9], [nan, nan, 9], [0, 0, 1], [0, 0, 0], [9, nan, 9]),
+            "infinite Adj Close": ([10, 10, 10], [nan, inf, 9], [0, 0, 0], [0, 0, 0], [9, inf, 9]),
+            "bad Close in next row": ([10, 1000, 10], [nan, 9, 9], [0, 0, 0], [0, 0, 0], [9, 9, 9]),
+            "range ends in past": ([10, 9], [8.1, nan], [0, 1], [0, 0], [8.1, 8.1]),
+            "nothing to copy": ([10, 10], [0, nan], [0, 0], [0, 0], [nan, nan]),
+        }
+        ph = PriceHistory(None, "TEST", "UTC", session=object())
+        ph._history_metadata = {"regularMarketTime": _pd.Timestamp("2024-06-03 16:00", tz="UTC")}
+        for name, (close, adj_close, dividends, capital_gains, expected) in cases.items():
+            with self.subTest(name):
+                df = _pd.DataFrame({"Low": 0.0, "High": 20.0, "Close": close, "Adj Close": adj_close,
+                                    "Dividends": dividends, "Capital Gains": capital_gains},
+                                   index=_pd.date_range("2024-01-01", periods=len(close), tz="UTC"), dtype=float)
+                df_before = df.copy()
+                repaired = ph._fix_missing_adj_close(df, "1d")
+                _np.testing.assert_allclose(repaired["Adj Close"], expected)
+                _pd.testing.assert_frame_equal(df, df_before)
+
+    def test_fix_missing_adj_close_latest_session(self):
+        # Yahoo adjusts backwards from the latest session, so no need to trust the dividend.
+        # True dividend is 1.
+        ph = PriceHistory(None, "TEST", "UTC", session=object())
+        ph._history_metadata = {"regularMarketTime": _pd.Timestamp("2024-01-03 16:00", tz="UTC")}
+        for dividend in [1, 100, 0.01]:
+            with self.subTest(dividend=dividend):
+                df = _pd.DataFrame({"Low": 0.0, "High": 20.0, "Close": [10.0, 10.0, 9.0], "Adj Close": [9.0, 9.0, _np.nan],
+                                    "Dividends": [0.0, 0.0, dividend]}, index=_pd.date_range("2024-01-01", periods=3, tz="UTC"))
+                repaired = ph._fix_missing_adj_close(df, "1d")
+                self.assertEqual(repaired["Adj Close"].tolist(), [9.0, 9.0, 9.0])
+
+        # Before the last ex-date still need the dividend
+        df["Dividends"] = [0.0, 0.0, 1.0]
+        df["Adj Close"] = _np.nan
+        repaired = ph._fix_missing_adj_close(df, "1d")
+        self.assertEqual(repaired["Adj Close"].tolist(), [9.0, 9.0, 9.0])
 
 
 class TestRepairMultidayResample(unittest.TestCase):
