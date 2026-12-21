@@ -65,7 +65,7 @@ class _TzDBManager:
 
         if not _os.path.isdir(cls._cache_dir):
             try:
-                _os.makedirs(cls._cache_dir)
+                _os.makedirs(cls._cache_dir, mode=0o700)
             except OSError as err:
                 raise _TzCacheException(f"Error creating TzCache folder: '{cls._cache_dir}' reason: {err}")
         elif not (_os.access(cls._cache_dir, _os.R_OK) and _os.access(cls._cache_dir, _os.W_OK)):
@@ -244,7 +244,7 @@ class _CookieDBManager:
 
         if not _os.path.isdir(cls._cache_dir):
             try:
-                _os.makedirs(cls._cache_dir)
+                _os.makedirs(cls._cache_dir, mode=0o700)
             except OSError as err:
                 raise _CookieCacheException(f"Error creating CookieCache folder: '{cls._cache_dir}' reason: {err}")
         elif not (_os.access(cls._cache_dir, _os.R_OK) and _os.access(cls._cache_dir, _os.W_OK)):
@@ -561,7 +561,7 @@ class _ISINDBManager:
 
         if not _os.path.isdir(cls._cache_dir):
             try:
-                _os.makedirs(cls._cache_dir)
+                _os.makedirs(cls._cache_dir, mode=0o700)
             except OSError as err:
                 raise _ISINCacheException(f"Error creating ISINCache folder: '{cls._cache_dir}' reason: {err}")
         elif not (_os.access(cls._cache_dir, _os.R_OK) and _os.access(cls._cache_dir, _os.W_OK)):
