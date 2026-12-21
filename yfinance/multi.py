@@ -222,12 +222,8 @@ def _download_impl(ctx, tickers, start=None, end=None, actions=False, threads=Tr
             if df is not None and df.shape[0] > 0:
                 df.index = df.index.tz_localize(None)
     ctx.dfs = reindex_dfs(ctx.dfs, ignore_tz)
-    try:
-        data = _pd.concat(ctx.dfs.values(), axis=1, sort=True,
-                          keys=ctx.dfs.keys(), names=['Ticker', 'Price'])
-    except Exception:
-        data = _pd.concat(ctx.dfs.values(), axis=1, sort=True,
-                          keys=ctx.dfs.keys(), names=['Ticker', 'Price'])
+    data = _pd.concat(ctx.dfs.values(), axis=1, sort=True,
+                      keys=ctx.dfs.keys(), names=['Ticker', 'Price'])
     data = data.rename(columns=ctx.isins)
 
     if group_by == 'column' and isinstance(data.columns, _pd.MultiIndex):
