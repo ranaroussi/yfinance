@@ -633,8 +633,11 @@ class Quote:
                     raise
                 raise YFDataException(f"Failed to parse json response from Yahoo Finance: {result}")
             rows = [{
-                # Midnight in some exchange timezone: rounding to the nearest UTC day gives the right date for any of them
-                "Date": pd.Timestamp(a["meta"]["dateEpochMs"], unit="ms").round("D"),
+                # Midnight in the exchange timezone. Exchange timezones run from UTC-10 to UTC+13,
+                # so that midnight falls between 13 hours before and 10 hours after UTC midnight
+                # of the same date: add 13 hours, then floor to the day. Rounding to the nearest
+                # UTC day gave the day before for UTC+12 and UTC+13 (New Zealand).
+                "Date": (pd.Timestamp(a["meta"]["dateEpochMs"], unit="ms") + pd.Timedelta(hours=13)).floor("D"),
                 "Type": a["meta"].get("eventType"),
                 "Amount": pd.to_numeric(a["meta"].get("amount"), errors="coerce"),
                 "Ratio": a["meta"].get("splitRatio"),  # splits only, e.g. "1:20"

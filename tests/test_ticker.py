@@ -2407,11 +2407,14 @@ class TestCorporateActions(unittest.TestCase):
             action(1796101200000, "DIVIDEND", amount="0.53"),  # 2026-12-01 00:00 New York
             action(1796050800000, "DIVIDEND", amount="45"),    # 2026-12-01 00:00 Tokyo
             action(1796101200000, "SPLIT", splitRatio="1:20"),
+            action(1796036400000, "DIVIDEND", amount="0.1"),   # 2026-12-01 00:00 Auckland (UTC+13)
+            action(1784030400000, "DIVIDEND", amount="0.1"),   # 2026-07-15 00:00 Auckland (UTC+12)
+            action(1784109600000, "DIVIDEND", amount="0.1"),   # 2026-07-15 00:00 Honolulu (UTC-10)
         ]}}]}}
         ticker = yf.Ticker("KO")
         with patch.object(ticker._quote, "_fetch", return_value=payload):
             df = ticker.corporate_actions
-        self.assertEqual(list(df.index), [pd.Timestamp("2026-12-01")] * 3)
+        self.assertEqual(list(df.index), [pd.Timestamp("2026-12-01")] * 4 + [pd.Timestamp("2026-07-15")] * 2)
         self.assertEqual(list(df["Amount"].iloc[:2]), [0.53, 45.0])
         self.assertEqual(df["Ratio"].iloc[2], "1:20")
 
