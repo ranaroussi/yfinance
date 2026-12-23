@@ -1,0 +1,60 @@
+name: Pytest
+
+on:
+  pull_request:
+    branches:
+      - main
+      - dev
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    # Deterministic tests with no Yahoo access.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+
+    steps:
+    - name: Checkout code
+      # Verify: curl -s "https://api.github.com/repos/actions/checkout/commits?sha=v7&until=$(date -u -d '7 days ago' '+%Y-%m-%dT%H:%M:%SZ')&per_page=1" | jq -r '.[0].sha'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Install uv
+      # Verify: curl -s "https://api.github.com/repos/astral-sh/setup-uv/commits?sha=v9.0.0&until=$(date -u -d '7 days ago' '+%Y-%m-%dT%H:%M:%SZ')&per_page=1" | jq -r '.[0].sha'
+      uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+      with:
+        version: "latest"
+        enable-cache: true
+        cache-dependency-glob: "pyproject.toml"
+
+    - name: Set up Python ${{ matrix.python-version }}
+      run: uv python install ${{ matrix.python-version }}
+
+    - name: Create virtual environment
+      run: uv venv --python ${{ matrix.python-version }}
+
+    - name: Install dependencies
+      # repair extra: offline price-repair tests run the scipy/sklearn path.
+      run: uv pip install -e ".[dev,repair]"
+
+    # Offline steps run with the network cut, so a test without the network
+    # marker cannot depend on Yahoo answering. The venv python is called directly:
+    # uv run would try to sync the project, which needs the network.
+    - name: Run offline tests
+      # Cache tests need their own process: they mutate global cache state.
+      run: >
+        bash .github/scripts/no-network.sh
+        .venv/bin/python -m pytest -m "not network"
+        --ignore tests/test_cache.py
+        --ignore tests/test_cache_noperms.py
+
+    - name: Run cache tests
+      run: |
+        bash .github/scripts/no-network.sh .venv/bin/python -m pytest -m "not network" tests/test_cache.py
+        bash .github/scripts/no-network.sh .venv/bin/python -m pytest -m "not network" tests/test_cache_noperms.py
