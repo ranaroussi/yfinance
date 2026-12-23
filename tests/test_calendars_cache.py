@@ -14,14 +14,14 @@ def _response(symbol, payable_on="2026-09-21"):
     }]}]}}))
 
 
-def _earnings_response():
+def _earnings_response(rows=None):
     return Mock(json=Mock(return_value={"finance": {"result": [{"documents": [{
         "columns": [{"label": "Symbol", "type": "STRING"},
                     {"label": "Event Start Date", "type": "DATE"},
                     {"label": "EPS Estimate", "type": "NUMBER"},
                     {"label": "Reported EPS", "type": "NUMBER"},
                     {"label": "Surprise (%)", "type": "NUMBER"}],
-        "rows": [["ACME", "2026-09-21", 1.0, 1.0, 0.0]],
+        "rows": rows or [["ACME", "2026-09-21", 1.0, 1.0, 0.0]],
     }]}]}}))
 
 
@@ -96,6 +96,17 @@ class TestCalendarCache(unittest.TestCase):
                          [["BIG"], ["SMALL", "BIG"], ["NEW"]])
         self.assertEqual(screen.call_count, 3)
         self.assertEqual(post.call_count, 3)
+
+    def test_earnings_property_keeps_order_of_getter(self):
+        # Yahoo sorts by market cap, get_earnings_calendar() by date
+        rows = [["BIG", "2026-09-21", 1.0, 1.0, 0.0],
+                ["MID", "2026-09-25", 1.0, 1.0, 0.0],
+                ["SMALL", "2026-09-23", 1.0, 1.0, 0.0]]
+        with patch.object(self.calendars._data, "post", return_value=_earnings_response(rows)) as post:
+            result = self.calendars.get_earnings_calendar(filter_most_active=False)
+            self.assertEqual(result.index.tolist(), ["MID", "SMALL", "BIG"])
+            self.assertEqual(self.calendars.earnings_calendar.index.tolist(), result.index.tolist())
+            self.assertEqual(post.call_count, 1)
 
 
 if __name__ == "__main__":
