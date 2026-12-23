@@ -102,5 +102,24 @@ class TestMarketStatusParsing(unittest.TestCase):
         self.assertEqual(str(status["tz"]), "EST")
 
 
+class TestMarketSummaryParsing(unittest.TestCase):
+    """Offline parsing of Yahoo's marketSummary payload (no network)."""
+
+    def test_keeps_items_that_share_an_exchange(self):
+        summary_payload = {"marketSummaryResponse": {"result": [
+            {"exchange": "CCY", "symbol": "EURUSD=X"},
+            {"exchange": "CCY", "symbol": "JPY=X"},
+        ]}}
+        status_payload = {"finance": {"marketTimes": [{"marketTime": [{"id": "us", "time": [], "timezone": [{}]}]}]}}
+        m = yf.Market("CURRENCIES")
+        with patch.object(m, "_fetch_json", side_effect=[summary_payload, status_payload]):
+            summary = m.summary
+        self.assertEqual(list(summary), ["EURUSD=X", "JPY=X"])
+        # Looking up by exchange still returns the same item as before
+        self.assertEqual(summary["CCY"]["symbol"], "JPY=X")
+        with self.assertRaises(KeyError):
+            summary["XXX"]
+
+
 if __name__ == "__main__":
     unittest.main()

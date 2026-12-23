@@ -40,6 +40,8 @@ There are 8 different markets available in Yahoo Finance.
 * CURRENCIES
 * CRYPTOCURRENCIES
 
+`Market.summary` is a dictionary with one entry per symbol, e.g. ``summary["^FTSE"]``.
+
 .. note::
    Only `Market.summary` returns regional data for all of the values above.
    `Market.status` is backed by Yahoo's `markettime` endpoint, which currently

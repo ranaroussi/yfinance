@@ -25,6 +25,15 @@ class MarketRegion(str, Enum):
     CRYPTOCURRENCIES = "CRYPTOCURRENCIES"
 
 
+class _MarketSummary(dict):
+    # Keyed by symbol, but looking up by exchange still works like it used to
+    def __missing__(self, exchange):
+        for x in reversed(self.values()):
+            if x['exchange'] == exchange:
+                return x
+        raise KeyError(exchange)
+
+
 class Market:
     def __init__(self, market, session=None, timeout=30):
         try:
@@ -87,7 +96,7 @@ class Market:
 
         try:
             self._summary = self._summary['marketSummaryResponse']['result']
-            self._summary = {x['exchange']:x for x in self._summary}
+            self._summary = _MarketSummary({x['symbol']:x for x in self._summary})
         except Exception as e:
             if not YfConfig.debug.hide_exceptions:
                 raise
