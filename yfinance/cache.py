@@ -13,6 +13,26 @@ from .utils import get_yf_logger
 
 _cache_init_lock = Lock()
 
+_DEFAULT_CACHE_DIR = _os.path.join(_ad.user_cache_dir(), "py-yfinance")
+
+
+def _restrict_default_folder(cache_dir):
+    """Make an existing default cache folder readable by its owner only.
+
+    A folder set with set_cache_location() keeps its mode: it may hold other
+    files, or be shared on purpose.
+    """
+    if _os.name != 'posix':
+        return
+    if _os.path.abspath(cache_dir) != _os.path.abspath(_DEFAULT_CACHE_DIR):
+        return
+    try:
+        if _os.stat(cache_dir).st_mode & 0o077:
+            _os.chmod(cache_dir, 0o700)
+    except OSError:
+        # Not the owner: the folder stays as it is.
+        pass
+
 
 
 # --------------
@@ -70,6 +90,8 @@ class _TzDBManager:
                 raise _TzCacheException(f"Error creating TzCache folder: '{cls._cache_dir}' reason: {err}")
         elif not (_os.access(cls._cache_dir, _os.R_OK) and _os.access(cls._cache_dir, _os.W_OK)):
             raise _TzCacheException(f"Cannot read and write in TzCache folder: '{cls._cache_dir}'")
+        else:
+            _restrict_default_folder(cls._cache_dir)
 
         cls._db = _peewee.SqliteDatabase(
             _os.path.join(cls._cache_dir, 'tkr-tz.db'),
@@ -249,6 +271,8 @@ class _CookieDBManager:
                 raise _CookieCacheException(f"Error creating CookieCache folder: '{cls._cache_dir}' reason: {err}")
         elif not (_os.access(cls._cache_dir, _os.R_OK) and _os.access(cls._cache_dir, _os.W_OK)):
             raise _CookieCacheException(f"Cannot read and write in CookieCache folder: '{cls._cache_dir}'")
+        else:
+            _restrict_default_folder(cls._cache_dir)
 
         cls._db = _peewee.SqliteDatabase(
             _os.path.join(cls._cache_dir, 'cookies.db'),
@@ -566,6 +590,8 @@ class _ISINDBManager:
                 raise _ISINCacheException(f"Error creating ISINCache folder: '{cls._cache_dir}' reason: {err}")
         elif not (_os.access(cls._cache_dir, _os.R_OK) and _os.access(cls._cache_dir, _os.W_OK)):
             raise _ISINCacheException(f"Cannot read and write in ISINCache folder: '{cls._cache_dir}'")
+        else:
+            _restrict_default_folder(cls._cache_dir)
 
         cls._db = _peewee.SqliteDatabase(
             _os.path.join(cls._cache_dir, 'isin-tkr.db'),

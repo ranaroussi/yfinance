@@ -11,6 +11,7 @@ Specific test class:
 from tests.context import yfinance as yf
 
 import unittest
+from unittest import mock
 import tempfile
 import os
 import shutil
@@ -266,8 +267,8 @@ class TestCacheStoreExistingKey(unittest.TestCase):
 @unittest.skipUnless(os.name == 'posix', "folder modes are a POSIX thing")
 class TestCacheFolderMode(unittest.TestCase):
     """The cache folder holds Yahoo's session cookie and every ticker and ISIN
-    looked up, so a folder the cache creates is readable by its owner only,
-    whatever the umask."""
+    looked up, so the default folder is readable by its owner only, whatever
+    the umask and whether it is new or was there already."""
 
     MANAGERS = ('_TzDBManager', '_CookieDBManager', '_ISINDBManager')
 
@@ -292,7 +293,20 @@ class TestCacheFolderMode(unittest.TestCase):
                 manager.close_db()
                 self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
 
-    def test_existing_folder_keeps_its_mode(self):
+    def test_existing_default_folder_is_made_private(self):
+        for m in self.MANAGERS:
+            with self.subTest(manager=m):
+                manager = getattr(yf.cache, m)
+                folder = os.path.join(self.parent, m, 'default')
+                os.makedirs(folder)
+                os.chmod(folder, 0o755)
+                with mock.patch.object(yf.cache, '_DEFAULT_CACHE_DIR', folder):
+                    manager.set_location(folder)
+                    manager.get_database()
+                    manager.close_db()
+                self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+
+    def test_existing_custom_folder_keeps_its_mode(self):
         folder = os.path.join(self.parent, 'shared')
         os.mkdir(folder)
         os.chmod(folder, 0o750)
