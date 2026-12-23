@@ -237,10 +237,14 @@ class PriceHistory:
         if raise_errors:
             warnings.warn("'raise_errors' deprecated, do: yf.config.debug.hide_exceptions = False", DeprecationWarning, stacklevel=5)
 
+        # Epoch 0 is a valid date, so only None and "" mean not set
+        start = None if start == "" else start
+        end = None if end == "" else end
+
         interval_user = interval
         if period == period_default:
             period_user = None
-            if start or end:
+            if start is not None or end is not None:
                 period = None
             else:
                 period = '1mo'
@@ -281,7 +285,7 @@ class PriceHistory:
 
         start_user = start
         end_user = end
-        if start or end or (period and period.lower() == "max"):
+        if start is not None or end is not None or (period and period.lower() == "max"):
             # Check can get TZ. Fail => probably delisted
             tz = self.tz
             if tz is None:
@@ -295,20 +299,20 @@ class PriceHistory:
                     logger.error(err_msg)
                 return utils.empty_df()
 
-        if start:
+        if start is not None:
             start_dt = utils._parse_user_dt(start, tz)
             start = int(start_dt.timestamp())
-        if end:
+        if end is not None:
             end_dt = utils._parse_user_dt(end, tz)
             end = int(end_dt.timestamp())
 
         if period is None:
-            if not (start or end):
+            if start is None and end is None:
                 period = '1mo'  # default
-            elif not start:
+            elif start is None:
                 start_dt = end_dt - utils._interval_to_timedelta('1mo')
                 start = int(start_dt.timestamp())
-            elif not end:
+            elif end is None:
                 end_dt = pd.Timestamp.now('UTC').tz_convert(tz)
                 end = int(end_dt.timestamp())
         else:
@@ -330,9 +334,9 @@ class PriceHistory:
                     # when Yahoo returns a truncated validRanges (e.g.
                     # ['1d', '5d']) that omits 'max' (#2014).
                     period = None
-            elif start and end:
+            elif start is not None and end is not None:
                 raise ValueError("Setting period, start and end is nonsense. Set maximum 2 of them.")
-            elif start or end:
+            elif start is not None or end is not None:
                 period_td = utils._interval_to_timedelta(period)
                 if end is None:
                     end_dt = start_dt + period_td
@@ -342,7 +346,7 @@ class PriceHistory:
                     start = int(start_dt.timestamp())
                 period = None
 
-        if start or end:
+        if start is not None or end is not None:
             params = {"period1": start, "period2": end}
         else:
             period = period.lower()
@@ -494,7 +498,7 @@ class PriceHistory:
         # parse quotes
         quotes = utils.parse_quotes(data["chart"]["result"][0])
         # Yahoo bug fix - it often appends latest price even if after end date
-        if end and not quotes.empty:
+        if end is not None and not quotes.empty:
             if quotes.index[-1] >= end_dt.tz_convert('UTC').tz_localize(None):
                 quotes = quotes.drop(quotes.index[-1])
         if quotes.empty:

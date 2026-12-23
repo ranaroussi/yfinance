@@ -694,6 +694,14 @@ class TestPriceHistoryOffline(unittest.TestCase):
         self.assertEqual(len(df), 5)
         self.assertAlmostEqual(df["Close"].iloc[0], 100.5)
 
+    def test_epoch_zero_start(self):
+        # Timestamp 0 (1970-01-01 UTC) must not be treated as "not set"
+        for ticker, tz, start in (("^GSPC", "America/New_York", 0), ("BTC-USD", "UTC", "1970-01-01")):
+            data = mock.MagicMock()
+            with mock.patch.dict(yf.config.debug.data, {"hide_exceptions": True}):
+                PriceHistory(data, ticker, tz).history(start=start)
+            self.assertEqual(data.get.call_args.kwargs["params"]["period1"], 0)
+
 
 if __name__ == '__main__':
     unittest.main()
