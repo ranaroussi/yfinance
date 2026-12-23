@@ -11,6 +11,9 @@ tickers.tickers['GOOG'].actions
 tickers.info      # dict: symbol -> info dict
 tickers.calendar  # DataFrame: one row per ticker
 
+# latest price, market cap, P/E etc. of all tickers in one request
+tickers.quotes    # DataFrame: one row per ticker
+
 # fewer threads are gentler on Yahoo's rate limit
 tickers.get_info(threads=2, progress=True)
 
