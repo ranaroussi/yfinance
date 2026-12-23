@@ -11,6 +11,7 @@ Specific test class:
 from tests.context import yfinance as yf
 
 import unittest
+from unittest import mock
 import tempfile
 import os
 import shutil
@@ -261,6 +262,58 @@ class TestCacheStoreExistingKey(unittest.TestCase):
         cache.store('US0231351067', 'AMZN.MX')
         self.assertGreater(row.get(row.key == 'US0231351067').created_at,
                            datetime.datetime.now() - datetime.timedelta(minutes=1))
+
+
+@unittest.skipUnless(os.name == 'posix', "folder modes are a POSIX thing")
+class TestCacheFolderMode(unittest.TestCase):
+    """The cache folder holds Yahoo's session cookie and every ticker and ISIN
+    looked up, so the default folder is readable by its owner only, whatever
+    the umask and whether it is new or was there already."""
+
+    MANAGERS = ('_TzDBManager', '_CookieDBManager', '_ISINDBManager')
+
+    def setUp(self):
+        self.parent = tempfile.mkdtemp()
+        self.originals = {m: getattr(yf.cache, m)._cache_dir for m in self.MANAGERS}
+        self.umask = os.umask(0o022)
+
+    def tearDown(self):
+        os.umask(self.umask)
+        for m, location in self.originals.items():
+            getattr(yf.cache, m).set_location(location)
+        shutil.rmtree(self.parent, ignore_errors=True)
+
+    def test_created_folder_is_private(self):
+        for m in self.MANAGERS:
+            with self.subTest(manager=m):
+                manager = getattr(yf.cache, m)
+                folder = os.path.join(self.parent, m, 'py-yfinance')
+                manager.set_location(folder)
+                manager.get_database()
+                manager.close_db()
+                self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+
+    def test_existing_default_folder_is_made_private(self):
+        for m in self.MANAGERS:
+            with self.subTest(manager=m):
+                manager = getattr(yf.cache, m)
+                folder = os.path.join(self.parent, m, 'default')
+                os.makedirs(folder)
+                os.chmod(folder, 0o755)
+                with mock.patch.object(yf.cache, '_DEFAULT_CACHE_DIR', folder):
+                    manager.set_location(folder)
+                    manager.get_database()
+                    manager.close_db()
+                self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+
+    def test_existing_custom_folder_keeps_its_mode(self):
+        folder = os.path.join(self.parent, 'shared')
+        os.mkdir(folder)
+        os.chmod(folder, 0o750)
+        yf.cache._TzDBManager.set_location(folder)
+        yf.cache._TzDBManager.get_database()
+        yf.cache._TzDBManager.close_db()
+        self.assertEqual(os.stat(folder).st_mode & 0o777, 0o750)
 
 
 if __name__ == '__main__':
