@@ -1402,6 +1402,16 @@ class PriceHistory:
     def _dividends_convert_fx(self, dividends, fx, repair=False):
         bad_div_currencies = [c for c in dividends['currency'].unique() if c != fx]
         major_currencies = ['USD', 'JPY', 'EUR', 'CNY', 'GBP', 'CAD']
+
+        def get_fx_rates(fx_tkr, dates):
+            fx_dat = PriceHistory(self._data, fx_tkr, self.tz, self.session)
+            # Start a week early, in case first dividend is on a weekend or holiday.
+            rates = fx_dat.history(start=dates.min() - pd.Timedelta(days=7), repair=repair)['Close'].dropna()
+            # FX ticker can have a different timezone, so match by day.
+            rates.index = rates.index.tz_localize(None).normalize()
+            # Dividends older than Yahoo's FX data use its first rate.
+            return rates.asof(dates).fillna(rates.iloc[0]).to_numpy()
+
         for c in bad_div_currencies:
             fx2_tkr = None
             if c == 'USD':
@@ -1425,17 +1435,14 @@ class PriceHistory:
                 # - step 2: USD -> FX
                 fx2_tkr = f'{fx}=X'
 
-            # The FX ticker takes this ticker's timezone. Only the last close of a
-            # 1-month fetch is used, so a day-boundary difference does not change the rate.
-            fx_dat = PriceHistory(self._data, fx_tkr, self.tz, self.session)
-            fx_rate = fx_dat.history(period='1mo', repair=repair)['Close'].iloc[-1]
+            f = dividends['currency'] == c
+            dates = dividends.index[f].tz_localize(None).normalize()
+            fx_rate = get_fx_rates(fx_tkr, dates)
             if reverse:
                 fx_rate = 1/fx_rate
-            dividends.loc[dividends['currency']==c, 'Dividends'] *= fx_rate
+            dividends.loc[f, 'Dividends'] *= fx_rate
             if fx2_tkr is not None:
-                fx2_dat = PriceHistory(self._data, fx2_tkr, self.tz, self.session)
-                fx2_rate = fx2_dat.history(period='1mo', repair=repair)['Close'].iloc[-1]
-                dividends.loc[dividends['currency']==c, 'Dividends'] *= fx2_rate
+                dividends.loc[f, 'Dividends'] *= get_fx_rates(fx2_tkr, dates)
 
         dividends['currency'] = fx
         return dividends
