@@ -267,13 +267,22 @@ def get_news_by_isin(isin):
     return data.get('news', {})
 
 
-def empty_df(index=None):
+def empty_df(index=None, auto_adjust=False, back_adjust=False, actions=False, repair=False, intraday=False):
+    """Empty price table with the same columns that history() returns for these
+    arguments, so a failed fetch has the same shape as a successful one.
+    The defaults keep the old columns: OHLC, 'Adj Close' and 'Volume'."""
     if index is None:
         index = []
-    empty = _pd.DataFrame(index=index, data={
-        'Open': _np.nan, 'High': _np.nan, 'Low': _np.nan,
-        'Close': _np.nan, 'Adj Close': _np.nan, 'Volume': _np.nan})
-    empty.index.name = 'Date'
+    columns = ['Open', 'High', 'Low', 'Close']
+    if not (auto_adjust or back_adjust):
+        columns.append('Adj Close')
+    columns.append('Volume')
+    if actions:
+        columns += ['Dividends', 'Stock Splits']
+    if repair:
+        columns.append('Repaired?')
+    empty = _pd.DataFrame(index=index, data={c: _np.nan for c in columns})
+    empty.index.name = 'Datetime' if intraday else 'Date'
     return empty
 
 

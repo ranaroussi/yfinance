@@ -399,7 +399,9 @@ def _download_one(ctx, ticker, start=None, end=None,
                 ctx.errors[sym] = ph._last_error
     except Exception as e:
         with ctx.lock:
-            ctx.dfs[sym] = utils.empty_df()
+            ctx.dfs[sym] = utils.empty_df(auto_adjust=auto_adjust, back_adjust=back_adjust,
+                                          actions=actions, repair=repair,
+                                          intraday=interval[-1] in ('m', 'h'))
             ctx.errors[sym] = repr(e)
             ctx.tracebacks[sym] = traceback.format_exc()
 
