@@ -1131,9 +1131,21 @@ class PriceHistory:
                 # YF's custom indented logger doesn't expose level
                 log_level = logger.level
                 logger.setLevel(logging.CRITICAL)
-            df_fine = self.history(start=fetch_start, end=fetch_end, interval=sub_interval, auto_adjust=False, actions=True, prepost=prepost, repair=True)
-            if hasattr(logger, 'level'):
-                logger.setLevel(log_level)
+            saved_metadata = (
+                self._history_metadata,
+                self._history_metadata_formatted,
+                self._history_metadata_lazy,
+            )
+            try:
+                df_fine = self.history(start=fetch_start, end=fetch_end, interval=sub_interval, auto_adjust=False, actions=True, prepost=prepost, repair=True)
+            finally:
+                (
+                    self._history_metadata,
+                    self._history_metadata_formatted,
+                    self._history_metadata_lazy,
+                ) = saved_metadata
+                if hasattr(logger, 'level'):
+                    logger.setLevel(log_level)
             if df_fine is None or df_fine.empty:
                 msg = f"Cannot reconstruct block starting {start_dt if intraday else start_d}, too old, Yahoo will reject request for finer-grain data"
                 logger.info(msg, extra=log_extras)
