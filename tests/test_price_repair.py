@@ -1053,5 +1053,62 @@ class TestRepairMultidayResample(unittest.TestCase):
                 self._check_resampled(df, interval, days, close)
 
 
+class TestRepairFailedFetch(unittest.TestCase):
+    # Offline: if the 1h fetch made by a repair fails, the prices are still
+    # returned, so the ticker must not be recorded as failed.
+    tz = "America/New_York"
+
+    def _make_price_history(self, close, volume, fail=("1h",)):
+        # Recent weekdays, because 1h data is only fetched for the last 2 years.
+        days = _pd.bdate_range(end=_pd.Timestamp.now(self.tz).normalize() - _pd.Timedelta(days=7), periods=len(close))
+        chart_1d = {"chart": {"error": None, "result": [{
+            "meta": {"currency": "USD", "instrumentType": "EQUITY",
+                     "exchangeTimezoneName": self.tz, "priceHint": 2,
+                     "validRanges": ["1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ytd", "max"]},
+            "timestamp": [int(d.replace(hour=9, minute=30).timestamp()) for d in days],
+            "indicators": {
+                "quote": [{"open": [c * 0.998 for c in close], "high": [c * 1.01 for c in close],
+                           "low": [c * 0.99 for c in close], "close": close, "volume": volume}],
+                "adjclose": [{"adjclose": close}]}}]}}
+        chart_error = {"chart": {"result": None, "error": {"code": "Bad Request", "description": "simulated failure"}}}
+        requests = []
+
+        class FakeData:
+            def get(self, url, params=None, timeout=None):
+                requests.append(params["interval"])
+                chart = chart_error if params["interval"] in fail else chart_1d
+                return mock.Mock(text="", json=lambda: chart)
+            cache_get = get
+
+        return PriceHistory(FakeData(), "TEST", self.tz, session=object()), requests
+
+    def test_reconstruct(self):
+        # Price moved but Volume=0, so _reconstruct_intervals_batch() fetches 1h
+        close = [100.0 + 0.5 * i for i in range(40)]
+        volume = [1_000_000] * 40
+        volume[-5] = 0
+        ph, requests = self._make_price_history(close, volume)
+        df = ph.history(period="3mo", interval="1d", repair=True)
+        self.assertEqual(requests, ["1d", "1h"])
+        self.assertEqual(len(df), 40)
+        self.assertIsNone(ph._last_error)
+
+    def test_level_shift(self):
+        # 15x drop without a split, so _fix_unexplained_level_shifts() fetches 1h
+        close = [100.0 + 0.5 * i for i in range(40)]
+        close = [c * 15 for c in close[:20]] + close[20:]
+        ph, requests = self._make_price_history(close, [1_000_000] * 40)
+        df = ph.history(period="3mo", interval="1d", repair=True)
+        self.assertEqual(requests, ["1d", "1h"])
+        self.assertEqual(len(df), 40)
+        self.assertIsNone(ph._last_error)
+
+    def test_failed_main_fetch_is_recorded(self):
+        ph, _ = self._make_price_history([100.0] * 40, [1_000_000] * 40, fail=("1d",))
+        df = ph.history(period="3mo", interval="1d", repair=True)
+        self.assertTrue(df.empty)
+        self.assertIn("simulated failure", ph._last_error)
+
+
 if __name__ == '__main__':
     unittest.main()
