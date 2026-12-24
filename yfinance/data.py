@@ -27,6 +27,22 @@ def _is_transient_error(exception):
     }
     return error_type_name in transient_error_types
 
+
+def _is_transient_failure(response):
+    """Check if the same request may succeed later. Not a 404: that is Yahoo's answer for an unknown symbol."""
+    return (response.status_code in (401, 403)
+            or response.status_code >= 500
+            or "Will be right back" in response.text)
+
+
+class _UncachedResponse(Exception):
+    """Carries a response through lru_cache, which doesn't store a call that raised."""
+
+    def __init__(self, response):
+        super().__init__()
+        self.response = response
+
+
 cache_maxsize = 64
 
 # Default for the public YfData methods only. Internal helpers take the
@@ -52,7 +68,10 @@ def lru_cache_freezeargs(func):
         kwargs = {k: frozendict(v) if isinstance(v, dict) else v for k, v in kwargs.items()}
         args = tuple([tuple(arg) if isinstance(arg, list) else arg for arg in args])
         kwargs = {k: tuple(v) if isinstance(v, list) else v for k, v in kwargs.items()}
-        return func(*args, **kwargs)
+        try:
+            return func(*args, **kwargs)
+        except _UncachedResponse as e:
+            return e.response
 
     # copy over the lru_cache extra methods to this wrapper to be able to access them
     # after this decorator has been applied
@@ -517,7 +536,11 @@ class YfData(metaclass=SingletonMeta):
     @lru_cache_freezeargs
     @lru_cache(maxsize=cache_maxsize)
     def cache_get(self, url, params=None, timeout=_DEFAULT_TIMEOUT):
-        return self.get(url, params, timeout)
+        response = self.get(url, params, timeout)
+        if _is_transient_failure(response):
+            # If cached, retries would get this again instead of asking Yahoo
+            raise _UncachedResponse(response)
+        return response
 
     def get_raw_json(self, url, params=None, timeout=_DEFAULT_TIMEOUT):
         utils.get_yf_logger().debug(f'get_raw_json(): {url}')
