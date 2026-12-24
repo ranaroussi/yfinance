@@ -960,6 +960,37 @@ class TestPriceRepairLevelShift(unittest.TestCase):
             self.assertFalse(repaired_df['Repaired?'].any())
 
 
+class TestRepairDivAdjustMissingPrices(unittest.TestCase):
+    # Offline: a row with a missing price must still get its Adj Close repaired.
+    tz = "America/New_York"
+
+    def _repair(self, missing=()):
+        days = _pd.bdate_range("2024-01-02", periods=40, tz=self.tz)
+        df = _pd.DataFrame(index=days)
+        for c in ["Open", "High", "Low", "Close", "Adj Close"]:
+            df[c] = 100.0
+        df["Volume"] = 1000
+        df["Dividends"] = 0.0
+        df["Stock Splits"] = 0.0
+        # Price drops by the dividend, but Adj Close was never adjusted for it.
+        df.loc[days[20:], ["Open", "High", "Low", "Close", "Adj Close"]] = 96.0
+        df.loc[days[20], "Dividends"] = 4.0
+        for c in missing:
+            df.loc[days[5], c] = _np.nan
+
+        ph = yf.scrapers.history.PriceHistory(None, "TEST", self.tz, session=object())
+        ph._history_metadata = {"currency": "USD"}
+        return ph._fix_bad_div_adjust(df, "1d", False, "USD"), days[5]
+
+    def test_missing_price_keeps_repaired_adj_close(self):
+        complete, day = self._repair()
+        self.assertAlmostEqual(complete.loc[day, "Adj Close"], 96.0)
+
+        repaired, day = self._repair(missing=["Open"])
+        self.assertAlmostEqual(repaired.loc[day, "Adj Close"], 96.0)
+        self.assertTrue(_np.isnan(repaired.loc[day, "Open"]))
+
+
 class TestRepairMultidayResample(unittest.TestCase):
     # Offline: repair of multi-day intervals fetches 1d then resamples.
     tz = "America/New_York"
