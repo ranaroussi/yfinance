@@ -23,6 +23,7 @@ import unittest
 import yfinance as yf
 from yfinance.scrapers.history import PriceHistory
 from yfinance.utils import (
+    camel2title,
     is_valid_period_format,
     _dts_in_same_interval,
     _parse_user_dt,
@@ -73,6 +74,30 @@ class TestUtils(unittest.TestCase):
         self.assertFalse(is_valid_period_format(None))    # None input
         self.assertFalse(is_valid_period_format("0d"))    # Zero is invalid
         self.assertTrue(is_valid_period_format("999mo"))  # Large number valid
+
+    def test_camel2title_empty_acronyms(self):
+        # An empty acronym list must behave like acronyms=None,
+        # not raise IndexError.
+        self.assertEqual(
+            camel2title(["freeCashFlow"], acronyms=[]),
+            camel2title(["freeCashFlow"]),
+        )
+
+    def test_camel2title_iterables(self):
+        self.assertEqual(
+            camel2title((s for s in ["freeCashFlow", "totalRevenue"])),
+            ["Free Cash Flow", "Total Revenue"],
+        )
+        self.assertEqual(
+            camel2title(["EBITDA"], acronyms=(a for a in ["EBITDA"])),
+            ["EBITDA"],
+        )
+
+    def test_camel2title_rejects_non_strings(self):
+        with self.assertRaises(TypeError):
+            camel2title(["freeCashFlow", 1])
+        with self.assertRaises(TypeError):
+            camel2title(["freeCashFlow"], acronyms=["EBITDA", 1])
 
 
 class TestDateIntervalCheck(unittest.TestCase):
