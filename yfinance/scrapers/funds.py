@@ -253,7 +253,7 @@ class FundsData:
         for item in _holdings:
             _symbol.append(item["symbol"])
             _name.append(item["holdingName"])
-            _holding_percent.append(item["holdingPercent"])
+            _holding_percent.append(self._parse_raw_values(item["holdingPercent"]))
         
         self._top_holdings = pd.DataFrame({
             "Symbol": _symbol,
@@ -300,10 +300,10 @@ class FundsData:
         }).set_index("Average")
 
         # bond ratings
-        self._bond_ratings = dict((key, d[key]) for d in data.get("bondRatings", []) for key in d)
+        self._bond_ratings = dict((key, self._parse_raw_values(d[key])) for d in data.get("bondRatings", []) for key in d)
 
         # sector weightings
-        self._sector_weightings = dict((key, d[key]) for d in data.get("sectorWeightings", []) for key in d)
+        self._sector_weightings = dict((key, self._parse_raw_values(d[key])) for d in data.get("sectorWeightings", []) for key in d)
         
     def _parse_fund_profile(self, data):
         """
