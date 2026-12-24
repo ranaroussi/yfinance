@@ -1193,7 +1193,7 @@ class PriceHistory:
             df_new_calib = df_new[df_new.index.isin(common_index)][calib_cols].to_numpy()
             df_block_calib = df_block[df_block.index.isin(common_index)][calib_cols].to_numpy()
             calib_filter = (df_block_calib != tag)
-            calib_filter = calib_filter & (~np.isnan(df_new_calib))
+            calib_filter = calib_filter & (~np.isnan(df_new_calib)) & (~np.isnan(df_block_calib))
             if not calib_filter.any():
                 # Can't calibrate so don't attempt repair
                 logger.info(f"Can't calibrate block starting {start_d} so aborting repair", extra=log_extras)
