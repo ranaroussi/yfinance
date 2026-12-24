@@ -395,31 +395,60 @@ class TestPriceRepair(unittest.TestCase):
 
     def test_repair_zeroes_daily(self):
         tkr = "BBIL.L"
+        tz_exchange = "Europe/London"
         dat = yf.Ticker(tkr, session=self.session)
         hist = dat._lazy_load_price_history()
-        tz_exchange = dat.fast_info["timezone"]
 
-        correct_df = dat.history(period='1mo', auto_adjust=False)
+        # Use recorded 1d/1h data to avoid live-data flakiness (thinly traded ticker).
+        fp = os.path.join(self.dp, "data", "BBIL-L-1d-zeroes.csv")
+        correct_df = _pd.read_csv(fp, index_col="Date")
+        correct_df.index = _pd.to_datetime(correct_df.index, utc=True).tz_convert(tz_exchange)
+        correct_df = correct_df.sort_index()
 
-        correct_df_active = correct_df[correct_df['Volume']>0]
-        dt_bad = correct_df_active.index[len(correct_df_active)//2]
+        fp_1h = os.path.join(self.dp, "data", "BBIL-L-1h-zeroes.csv")
+        df_1h = _pd.read_csv(fp_1h, index_col="Datetime")
+        df_1h.index = _pd.to_datetime(df_1h.index, utc=True).tz_convert(tz_exchange)
+        df_1h = df_1h.sort_index()
+
+        # Shift to recent dates (same pattern as TestPriceRepairLevelShift._shift_to_recent)
+        # so the 1h lookback window stays within Yahoo's 730-day limit.
+        weeks = max(0, (_dt.date.today() - correct_df.index[-1].date()).days // 7 - 1)
+        for df in (correct_df, df_1h):
+            df.index = (df.index.tz_localize(None) + _pd.Timedelta(weeks=weeks)).tz_localize(tz_exchange)
+
+        correct_df_active = correct_df[correct_df['Volume'] > 0]
+        dt_bad = correct_df_active.index[len(correct_df_active) // 2]
         df_bad = correct_df.copy()
         for c in df_bad.columns:
             df_bad.loc[dt_bad, c] = _np.nan
 
-        repaired_df = hist._fix_zeroes(df_bad, "1d", tz_exchange, prepost=False)
+        requested = []
 
+        def fake_history(ph, *args, **kwargs):
+            interval = kwargs.get('interval')
+            requested.append(interval)
+            if interval != '1h':
+                raise AssertionError(f"unexpected interval: {interval}")
+            start = _pd.Timestamp(kwargs['start']).tz_localize(tz_exchange)
+            end = _pd.Timestamp(kwargs['end']).tz_localize(tz_exchange)
+            return df_1h[(df_1h.index >= start) & (df_1h.index < end)]
+
+        with mock.patch.object(yf.scrapers.history.PriceHistory, "history", fake_history):
+            repaired_df = hist._fix_zeroes(df_bad, "1d", tz_exchange, prepost=False)
+
+        self.assertEqual(requested, ['1h'])
         for c in ["Open", "Low", "High", "Close"]:
             try:
                 self.assertTrue(_np.isclose(repaired_df[c], correct_df[c], rtol=5e-3).all())
             except Exception:
                 print(f"# column = {c}")
-                print("# correct:") ; print(correct_df[c])
-                print("# repaired:") ; print(repaired_df[c])
+                print("# correct:"); print(correct_df[c])
+                print("# repaired:"); print(repaired_df[c])
                 raise
 
         self.assertTrue("Repaired?" in repaired_df.columns)
         self.assertFalse(repaired_df["Repaired?"].isna().any())
+        self.assertTrue(bool(repaired_df.loc[dt_bad, "Repaired?"]))
 
     def test_repair_zeroes_daily_adjClose(self):
         # Test that 'Adj Close' is reconstructed correctly,

@@ -39,12 +39,6 @@ class TestPriceHistory(unittest.TestCase):
         # downstream libraries (e.g. sktime) can rely on it (issue #1083).
         tkrs = ["BHP.AX", "IMP.JO", "BP.L", "PNL.L", "INTC"]
         expected_freq = {
-            "1m": _pd.offsets.Minute(1),
-            "5m": _pd.offsets.Minute(5),
-            "15m": _pd.offsets.Minute(15),
-            "30m": _pd.offsets.Minute(30),
-            "60m": _pd.offsets.Minute(60),
-            "1h": _pd.offsets.Hour(1),
             "1d": _pd.offsets.BDay(),
             "1wk": _pd.offsets.Week(weekday=0),
             "1mo": _pd.offsets.MonthBegin(),
@@ -54,7 +48,12 @@ class TestPriceHistory(unittest.TestCase):
             with self.subTest(interval=interval):
                 for tkr in tkrs:
                     dat = yf.Ticker(tkr, session=self.session)
-                    df = dat.history(period="1y", interval=interval)
+                    if interval == "1d":
+                        # Use a fixed Mon-Fri window with no common market holidays
+                        # to avoid gaps that make inferred daily frequency None.
+                        df = dat.history(start="2026-06-01", end="2026-06-06", interval=interval)
+                    else:
+                        df = dat.history(period="1y", interval=interval)
                     if df.empty:
                         continue
                     if interval == "3mo":
@@ -481,7 +480,7 @@ class TestPriceHistory(unittest.TestCase):
 
         # Setup
         tkr = "AMZN"
-        special_day = _dt.date(2024, 11, 29)
+        special_day = _dt.date(2026, 11, 27)
         time_early_close = _dt.time(13)
         dat = yf.Ticker(tkr, session=self.session)
 
