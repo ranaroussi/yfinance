@@ -156,6 +156,37 @@ class TestPriceRepair(unittest.TestCase):
         self.assertIsInstance(reconstructed, _pd.DataFrame, "data has wrong type")
         self.assertFalse(data.empty, "data is empty")
 
+    def test_reconstruct_daily_missing_open(self):
+        # Issue #3131: exclude missing prices from calibration on either side.
+        tz = "Europe/London"
+        dates = _pd.bdate_range(end=_pd.Timestamp.now(tz=tz).date() - _dt.timedelta(days=7),
+                                periods=5, tz=tz)
+        target = dates[2]
+        for missing in ("daily", "hourly", None):
+            with self.subTest(missing=missing):
+                daily = _pd.DataFrame({
+                    "Open": 100., "High": 105., "Low": 98., "Close": 102.,
+                    "Adj Close": 102., "Volume": 1000, "Dividends": 0.,
+                    "Stock Splits": 0., "Repaired?": False,
+                }, index=dates)
+                hourly = daily.copy()
+                hourly.index += _pd.Timedelta(hours=9)
+                hourly[["Open", "High", "Low", "Close", "Adj Close"]] /= 100
+                daily.loc[target, "High"] = -1  # Tagged for reconstruction
+                if missing == "daily":
+                    daily.loc[target, "Open"] = _np.nan
+                elif missing == "hourly":
+                    hourly.loc[hourly.index[2], "Open"] = _np.nan
+
+                ph = PriceHistory(None, "TEST", tz, session=object())
+                with mock.patch.object(ph, "history", return_value=hourly):
+                    result = ph._reconstruct_intervals_batch(daily, "1d", prepost=False)
+
+                self.assertAlmostEqual(result.loc[target, "High"], 105.)
+                self.assertTrue(result.loc[target, "Repaired?"])
+                _pd.testing.assert_series_equal(result["Open"], daily["Open"])
+                _pd.testing.assert_series_equal(result["Close"], daily["Close"])
+
     def test_reconstruct_2m(self):
         # 2m repair requires 1m data.
         # Yahoo restricts 1m fetches to 7 days max within last 30 days.
