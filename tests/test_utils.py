@@ -288,6 +288,21 @@ class TestMultiDayInterval(unittest.TestCase):
 
 
 class TestFixYahooReturningLiveSeparate(unittest.TestCase):
+    def test_daily_blank_update_keeps_valid_bar(self):
+        tz = "Asia/Tokyo"
+        # History normalizes both same-day rows to local midnight before calling the helper.
+        index = pd.DatetimeIndex(["2024-06-03", "2024-06-04", "2024-06-04"], tz=tz)
+        for price, volume, keep_row in ((None, None, 1), (0.0, 0, 1), (210.0, 2100, 2)):
+            with self.subTest(price=price):
+                df = pd.DataFrame({"Close": [100.0, 200.0, price],
+                                   "Volume": [1000, 2000, volume]}, index=index)
+                result, dropped = fix_Yahoo_returning_live_separate(df, "1d", tz, prepost=False)
+                pd.testing.assert_frame_equal(result, df.iloc[[0, keep_row]])
+                if keep_row == 1:
+                    self.assertIsNone(dropped)
+                else:
+                    pd.testing.assert_series_equal(dropped, df.iloc[1])
+
     def test_repair_unit_mixup_uses_currency_divide(self):
         # Yahoo can return the live row in the sub-unit (100x, or 1000x for
         # Kuwaiti fils). The older row must be rescaled by the same factor
