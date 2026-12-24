@@ -10,10 +10,13 @@ Specific test class:
 """
 from tests.context import yfinance as yf
 
+import gc
+import threading
 import unittest
 import tempfile
 import os
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 
 
 class TestCache(unittest.TestCase):
@@ -26,9 +29,9 @@ class TestCache(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         yf.cache._TzDBManager.close_db()
-        yf.cache._TzCacheManager._tz_cache = None
-        yf.cache._CookieCacheManager._Cookie_cache = None
-        yf.cache._ISINCacheManager._isin_cache = None
+        yf.cache._TzCacheManager._cache = None
+        yf.cache._CookieCacheManager._cache = None
+        yf.cache._ISINCacheManager._cache = None
         cls.tempCacheDir.cleanup()
         yf.set_tz_cache_location(cls.original_cache_dir)
 
@@ -61,13 +64,13 @@ class TestCookieCache(unittest.TestCase):
         cls.original_cache_dir = yf.cache._CookieDBManager.get_location()
         cls.tempCacheDir = tempfile.TemporaryDirectory()
         yf.cache._CookieDBManager.close_db()
-        yf.cache._CookieCacheManager._Cookie_cache = None
+        yf.cache._CookieCacheManager._cache = None
         yf.cache._CookieDBManager.set_location(cls.tempCacheDir.name)
 
     @classmethod
     def tearDownClass(cls):
         yf.cache._CookieDBManager.close_db()
-        yf.cache._CookieCacheManager._Cookie_cache = None
+        yf.cache._CookieCacheManager._cache = None
         cls.tempCacheDir.cleanup()
         yf.cache._CookieDBManager.set_location(cls.original_cache_dir)
 
@@ -220,9 +223,9 @@ class TestCacheStoreExistingKey(unittest.TestCase):
     def _reset():
         yf.cache._TzDBManager.close_db()
         yf.cache._ISINDBManager.close_db()
-        yf.cache._TzCacheManager._tz_cache = None
-        yf.cache._CookieCacheManager._Cookie_cache = None
-        yf.cache._ISINCacheManager._isin_cache = None
+        yf.cache._TzCacheManager._cache = None
+        yf.cache._CookieCacheManager._cache = None
+        yf.cache._ISINCacheManager._cache = None
 
     def test_tz(self):
         cache = yf.cache.get_tz_cache()
@@ -261,6 +264,84 @@ class TestCacheStoreExistingKey(unittest.TestCase):
         cache.store('US0231351067', 'AMZN.MX')
         self.assertGreater(row.get(row.key == 'US0231351067').created_at,
                            datetime.datetime.now() - datetime.timedelta(minutes=1))
+
+
+class TestCacheThreadConnections(unittest.TestCase):
+    """Threaded downloads call the caches from many short-lived threads. Those
+    calls must not leave database files open after close_db(): on Windows an
+    open handle makes the file impossible to remove, elsewhere it shows up in
+    /proc/self/fd and eventually exhausts the open-file limit."""
+
+    _managers = (
+        (yf.cache._TzDBManager, yf.cache._TzCacheManager),
+        (yf.cache._CookieDBManager, yf.cache._CookieCacheManager),
+        (yf.cache._ISINDBManager, yf.cache._ISINCacheManager),
+    )
+
+    def setUp(self):
+        self.original_cache_dir = yf.cache._TzDBManager.get_location()
+        self.cache_dir = tempfile.mkdtemp()
+        self._reset()
+        yf.cache.set_cache_location(self.cache_dir)
+
+    def tearDown(self):
+        self._reset()
+        shutil.rmtree(self.cache_dir, ignore_errors=True)
+        yf.cache.set_cache_location(self.original_cache_dir)
+
+    @classmethod
+    def _reset(cls):
+        for db_manager, cache_manager in cls._managers:
+            db_manager.close_db()
+            cache_manager._cache = None
+
+    @staticmethod
+    def _use_caches():
+        yf.cache.get_tz_cache().store('AMZN', 'America/New_York')
+        yf.cache.get_tz_cache().lookup('AMZN')
+        yf.cache.get_isin_cache().lookup('US0231351067')
+        yf.cache.get_cookie_cache().lookup('basic')
+
+    @staticmethod
+    def _open_files():
+        return len(os.listdir('/proc/self/fd')) if os.path.isdir('/proc/self/fd') else 0
+
+    def test_threads_leave_no_files_open(self):
+        errors = []
+
+        def use_caches():
+            try:
+                self._use_caches()
+            except Exception as e:
+                errors.append(e)
+
+        self._use_caches()
+        gc.disable()  # a leaked connection is only released by garbage collection
+        try:
+            before = self._open_files()
+            for _ in range(50):
+                thread = threading.Thread(target=use_caches)
+                thread.start()
+                thread.join()
+            self.assertEqual(errors, [])
+            self.assertLess(self._open_files() - before, 10)
+            self._reset()
+            for name in os.listdir(self.cache_dir):
+                os.remove(os.path.join(self.cache_dir, name))
+        finally:
+            gc.enable()
+
+    def test_concurrent_threads(self):
+        def work(i):
+            key = f'TKR{i}'
+            cache = yf.cache.get_tz_cache()
+            for tz in ('America/New_York', 'Europe/London'):
+                cache.store(key, tz)
+            return cache.lookup(key)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(work, range(200)))
+        self.assertEqual(results, ['Europe/London'] * 200)
 
 
 if __name__ == '__main__':
