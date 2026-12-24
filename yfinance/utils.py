@@ -404,9 +404,12 @@ def format_quarterly_financial_statement(_statement, level_detail, order):
 def camel2title(strings: List[str], sep: str = ' ', acronyms: Optional[List[str]] = None) -> List[str]:
     if isinstance(strings, str) or not hasattr(strings, '__iter__'):
         raise TypeError("camel2title() 'strings' argument must be iterable of strings")
+    # Materialise so generators and other one-shot iterables work too;
+    # len()/indexing below would otherwise fail on them.
+    strings = list(strings)
     if len(strings) == 0:
         return strings
-    if not isinstance(strings[0], str):
+    if not all(isinstance(s, str) for s in strings):
         raise TypeError("camel2title() 'strings' argument must be iterable of strings")
     if not isinstance(sep, str) or len(sep) != 1:
         raise ValueError(f"camel2title() 'sep' argument = '{sep}' must be single character")
@@ -416,14 +419,22 @@ def camel2title(strings: List[str], sep: str = ' ', acronyms: Optional[List[str]
         # Permit some exceptions, I don't understand why they get escaped
         raise ValueError(f"camel2title() 'sep' argument = '{sep}' cannot be special character")
 
+    if acronyms is not None:
+        if isinstance(acronyms, str) or not hasattr(acronyms, '__iter__'):
+            raise TypeError("camel2title() 'acronyms' argument must be iterable of strings")
+        acronyms = list(acronyms)
+        if len(acronyms) == 0:
+            # An empty acronym list is the same as no acronyms.
+            acronyms = None
+        elif not all(isinstance(a, str) for a in acronyms):
+            raise TypeError("camel2title() 'acronyms' argument must be iterable of strings")
+
     if acronyms is None:
         pat = "([a-z])([A-Z])"
         rep = rf"\g<1>{sep}\g<2>"
         return [_re.sub(pat, rep, s).title() for s in strings]
 
     # Handling acronyms requires more care. Assumes Yahoo returns acronym strings upper-case
-    if isinstance(acronyms, str) or not hasattr(acronyms, '__iter__') or not isinstance(acronyms[0], str):
-        raise TypeError("camel2title() 'acronyms' argument must be iterable of strings")
     for a in acronyms:
         if not _re.match("^[A-Z]+$", a):
             raise ValueError(f"camel2title() 'acronyms' argument must only contain upper-case, but '{a}' detected")
