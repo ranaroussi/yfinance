@@ -278,10 +278,13 @@ class TickerBase:
         """
         Returns a DataFrame with the corporate actions Yahoo shows as announced,
         e.g. an upcoming dividend or split
-        Index: Date (ex-date for dividends)
+        Index: Date (ex-date for dividends), midnight in the exchange timezone
         Columns: Type  Amount  Ratio  Description
         """
         data = self._quote.corporate_actions
+        tz = self._get_ticker_tz(timeout=10)
+        if tz is not None:
+            data = data.tz_convert(tz)
         if as_dict:
             return data.to_dict()
         return data
