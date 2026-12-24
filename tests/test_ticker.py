@@ -2397,25 +2397,39 @@ class TestCalendarTimezoneIndependence(unittest.TestCase):
 
 
 class TestCorporateActions(unittest.TestCase):
+    @staticmethod
+    def _action(epoch_ms, event_type, **meta):
+        return {"header": event_type.title(), "message": "",
+                "meta": {"eventType": event_type, "dateEpochMs": epoch_ms, **meta}}
+
+    def _corporate_actions(self, symbol, tz, actions):
+        payload = {"quoteSummary": {"result": [{"corporateActions": {"corporateActions": actions}}]}}
+        ticker = yf.Ticker(symbol)
+        with patch.object(ticker, "_get_ticker_tz", return_value=tz), \
+                patch.object(ticker._quote, "_fetch", return_value=payload):
+            return ticker.corporate_actions
+
     def test_dates_and_amounts(self):
-        def action(epoch_ms, event_type, **meta):
-            return {"header": event_type.title(), "message": "",
-                    "meta": {"eventType": event_type, "dateEpochMs": epoch_ms, **meta}}
-
         # Dates are sent as midnight in the exchange timezone
-        payload = {"quoteSummary": {"result": [{"corporateActions": {"corporateActions": [
-            action(1796101200000, "DIVIDEND", amount="0.53"),  # 2026-12-01 00:00 New York
-            action(1796050800000, "DIVIDEND", amount="45"),    # 2026-12-01 00:00 Tokyo
-            action(1796101200000, "SPLIT", splitRatio="1:20"),
-        ]}}]}}
-        ticker = yf.Ticker("KO")
-        with patch.object(ticker._quote, "_fetch", return_value=payload):
-            df = ticker.corporate_actions
-        self.assertEqual(list(df.index), [pd.Timestamp("2026-12-01")] * 3)
-        self.assertEqual(list(df["Amount"].iloc[:2]), [0.53, 45.0])
-        self.assertEqual(df["Ratio"].iloc[2], "1:20")
+        df = self._corporate_actions("KO", "America/New_York", [
+            self._action(1796101200000, "DIVIDEND", amount="0.53"),  # 2026-12-01 00:00 New York
+            self._action(1796101200000, "SPLIT", splitRatio="1:20"),
+        ])
+        self.assertEqual(list(df.index), [pd.Timestamp("2026-12-01", tz="America/New_York")] * 2)
+        self.assertEqual(df["Amount"].iloc[0], 0.53)
+        self.assertEqual(df["Ratio"].iloc[1], "1:20")
 
-        ticker = yf.Ticker("AAPL")
-        empty = {"quoteSummary": {"result": [{"corporateActions": {"corporateActions": []}}]}}
-        with patch.object(ticker._quote, "_fetch", return_value=empty):
-            self.assertTrue(ticker.corporate_actions.empty)
+    def test_dates_in_exchange_timezone(self):
+        for symbol, tz, epoch_ms, date in [
+            ("7203.T", "Asia/Tokyo", 1796050800000, "2026-12-01"),
+            ("AIR.NZ", "Pacific/Auckland", 1796036400000, "2026-12-01"),  # UTC+13
+            ("AIR.NZ", "Pacific/Auckland", 1784030400000, "2026-07-15"),  # UTC+12
+        ]:
+            with self.subTest(symbol=symbol, date=date):
+                df = self._corporate_actions(symbol, tz, [self._action(epoch_ms, "DIVIDEND", amount="0.1")])
+                self.assertEqual(list(df.index), [pd.Timestamp(date, tz=tz)])
+
+    def test_empty(self):
+        df = self._corporate_actions("AAPL", "America/New_York", [])
+        self.assertTrue(df.empty)
+        self.assertEqual(list(df.columns), ["Type", "Amount", "Ratio", "Description"])
