@@ -199,5 +199,33 @@ class TestSetSessionCacheDetection(unittest.TestCase):
             self.data._set_session(session)
 
 
+class TestCacheGet(unittest.TestCase):
+    def setUp(self):
+        SingletonMeta._instances.pop(YfData, None)
+        self.data = YfData()
+
+    def tearDown(self):
+        SingletonMeta._instances.pop(YfData, None)
+
+    def test_transient_failure_is_not_cached(self):
+        ok = MagicMock(status_code=200, text="{}")
+        for status, text in ((401, ""), (403, ""), (500, ""), (503, ""), (200, "Will be right back...")):
+            failure = MagicMock(status_code=status, text=text)
+            with self.subTest(status=status), patch.object(self.data, "get", side_effect=[failure, ok]) as get:
+                url = f"https://example.com/{status}"
+                self.assertIs(self.data.cache_get(url), failure)
+                self.assertIs(self.data.cache_get(url), ok)  # the retry reaches Yahoo
+                self.assertIs(self.data.cache_get(url), ok)  # from cache
+                self.assertEqual(get.call_count, 2)
+
+    def test_unknown_symbol_is_cached(self):
+        # Asking again would cost requests and return the same 404
+        not_found = MagicMock(status_code=404, text="{}")
+        with patch.object(self.data, "get", return_value=not_found) as get:
+            for _ in range(2):
+                self.assertIs(self.data.cache_get("https://example.com/404"), not_found)
+        get.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
