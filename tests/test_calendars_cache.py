@@ -3,6 +3,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
+from yfinance._http import HTTPError
 from yfinance.calendars import Calendars
 
 
@@ -74,6 +75,14 @@ class TestCalendarCache(unittest.TestCase):
             self.assertEqual(post.call_count, 3)
             self.assertEqual(self.calendars.get_splits_calendar(force=True).index.tolist(), ["NEW"])
             self.assertEqual(post.call_count, 4)
+
+    def test_earnings_survives_failed_most_active_fetch(self):
+        # HTTPError of the active HTTP backend, which is what screen() raises
+        with patch("yfinance.calendars.screen", side_effect=HTTPError("HTTP Error 500")), \
+                patch.object(self.calendars._data, "post", return_value=_earnings_response()) as post:
+            result = self.calendars.get_earnings_calendar()
+        self.assertEqual(result.index.tolist(), ["ACME"])
+        self.assertEqual(post.call_count, 1)
 
     def test_earnings_market_cap_and_force_refresh_most_active_filter(self):
         quotes = [

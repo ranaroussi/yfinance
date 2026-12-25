@@ -3,10 +3,11 @@ import json
 from typing import Any, Optional, List, Union, Dict
 import warnings
 import numpy as np
-from requests import Session, Response, exceptions
+from requests import Session, Response
 import pandas as pd
 from datetime import datetime, date, timedelta
 
+from ._http import HTTPError
 from .const import _QUERY1_URL_
 from .utils import log_indent_decorator, get_yf_logger, _parse_user_dt
 from .screener import screen
@@ -312,7 +313,7 @@ class Calendars:
 
         try:
             json_raw: dict = screen(query="MOST_ACTIVES", count=200)
-        except exceptions.HTTPError:
+        except HTTPError:
             self._logger.error("Failed to retrieve most active stocks.")
             return self._most_active_qy
 
