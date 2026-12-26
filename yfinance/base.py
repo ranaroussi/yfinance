@@ -727,6 +727,7 @@ class TickerBase:
         headers = {"x-yahoo-cg-client-name": "finance"}
 
         news = []
+        seen_ids = set()
         after = None
         while len(news) < count:
             body = {
@@ -750,6 +751,11 @@ class TickerBase:
             for edge in edges:
                 article = self._parse_news_asset((edge.get("node") or {}).get("asset"))
                 if article is not None:
+                    article_id = article["id"]
+                    if article_id is not None:
+                        if article_id in seen_ids:
+                            continue
+                        seen_ids.add(article_id)
                     news.append(article)
 
             page_info = stream.get("pageInfo") or {}

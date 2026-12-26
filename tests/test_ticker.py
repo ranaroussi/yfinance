@@ -645,6 +645,34 @@ class TestTickerNews(unittest.TestCase):
         self.assertEqual(second["after"], "c1")
         self.assertEqual(second["mlRecsFirst"], 3)
 
+    def test_news_deduplicates_articles_across_pages(self):
+        pages = [
+            self._response([self._story("a"), self._story("b")], end_cursor="c1", has_next=True),
+            self._response([self._story("b"), self._story("c")], end_cursor="c2", has_next=True),
+            self._response([self._story("d")], end_cursor="c3", has_next=False),
+        ]
+        with patch.object(YfData, "post", side_effect=pages) as post:
+            news = yf.Ticker("MSFT").get_news(count=4)
+        self.assertEqual([article["id"] for article in news], ["a", "b", "c", "d"])
+        self.assertEqual(post.call_count, 3)
+        self.assertEqual(post.call_args.kwargs["body"]["variables"]["mlRecsFirst"], 1)
+
+    def test_news_keeps_articles_without_ids(self):
+        page = self._response([self._story(None), self._story(None)])
+        with patch.object(YfData, "post", return_value=page):
+            news = yf.Ticker("MSFT").get_news(count=2)
+        self.assertEqual(len(news), 2)
+
+    def test_news_deduplicates_stalled_page(self):
+        pages = [
+            self._response([self._story("a")], end_cursor="c1", has_next=True),
+            self._response([self._story("a")], end_cursor="c1", has_next=True),
+        ]
+        with patch.object(YfData, "post", side_effect=pages) as post:
+            news = yf.Ticker("MSFT").get_news(count=5)
+        self.assertEqual([article["id"] for article in news], ["a"])
+        self.assertEqual(post.call_count, 2)
+
     def test_news_pagination_stops_on_stalled_cursor(self):
         # The second page adds nothing and repeats the cursor while claiming more pages
         pages = [self._response([self._story("a")], end_cursor="c1", has_next=True),
