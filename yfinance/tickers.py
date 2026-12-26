@@ -82,6 +82,10 @@ class Tickers:
                               timeout=timeout,
                               **kwargs)
 
+        # A single ticker with multi_level_index=False already has flat columns.
+        if not isinstance(data.columns, _pd.MultiIndex):
+            return data
+
         for symbol in self.symbols:
             self.tickers.get(symbol, {})._history = data[symbol]
 
