@@ -106,6 +106,21 @@ class TestDownloadThreadSafety(unittest.TestCase):
         self.assertEqual(set(df.columns.get_level_values('Ticker')), set(tickers))
 
 
+class TestTickersDownload(unittest.TestCase):
+
+    def test_single_ticker_flat_columns(self):
+        prices = pd.DataFrame({'Open': [185.0], 'Close': [185.5]},
+                              index=pd.DatetimeIndex(['2024-01-02']))
+        tickers = yf.Tickers(['AAPL'])
+        for method in (tickers.download, tickers.history):
+            for group_by in ('column', 'ticker'):
+                with self.subTest(method=method.__name__, group_by=group_by):
+                    with patch.object(yf.Ticker, 'history', return_value=prices.copy()):
+                        result = method(multi_level_index=False, group_by=group_by,
+                                        threads=False, progress=False)
+                    pd.testing.assert_frame_equal(result, prices)
+
+
 class _FakeTickerAttr:
     """Stands in for a Ticker property without network. Caches per Ticker like
     the real one, counts fetches and concurrency, and raises when a symbol's
