@@ -663,6 +663,17 @@ class TestTickerNews(unittest.TestCase):
             news = yf.Ticker("MSFT").get_news(count=2)
         self.assertEqual(len(news), 2)
 
+    def test_news_stops_on_cursor_cycle(self):
+        pages = [
+            self._response([self._story("a")], end_cursor="c1", has_next=True),
+            self._response([self._story("b")], end_cursor="c2", has_next=True),
+            self._response([self._story("a")], end_cursor="c1", has_next=True),
+        ]
+        with patch.object(YfData, "post", side_effect=pages) as post:
+            news = yf.Ticker("MSFT").get_news(count=5)
+        self.assertEqual([article["id"] for article in news], ["a", "b"])
+        self.assertEqual(post.call_count, 3)
+
     def test_news_deduplicates_stalled_page(self):
         pages = [
             self._response([self._story("a")], end_cursor="c1", has_next=True),

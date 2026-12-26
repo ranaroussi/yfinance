@@ -728,6 +728,7 @@ class TickerBase:
 
         news = []
         seen_ids = set()
+        seen_cursors = set()
         after = None
         while len(news) < count:
             body = {
@@ -759,10 +760,11 @@ class TickerBase:
                     news.append(article)
 
             page_info = stream.get("pageInfo") or {}
-            prev_after, after = after, page_info.get("endCursor")
+            after = page_info.get("endCursor")
             # A repeated cursor would request the same page forever
-            if not edges or not page_info.get("hasNextPage") or not after or after == prev_after:
+            if not edges or not page_info.get("hasNextPage") or not after or after in seen_cursors:
                 break
+            seen_cursors.add(after)
 
         self._news[cache_key] = news[:count]
         return self._news[cache_key]
