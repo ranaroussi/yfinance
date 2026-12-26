@@ -1052,6 +1052,43 @@ class TestRepairMultidayResample(unittest.TestCase):
                 self.assertNotIn("Stock Splits", df.columns)
                 self._check_resampled(df, interval, days, close)
 
+    def test_reconstruct_intervals_nan_open_near_100x_error(self):
+        tz = "Europe/London"
+        ph = PriceHistory(data=None, ticker="TEST", tz=tz)
+        ph._history_metadata = {"currency": "GBp"}
+        ph._history_metadata_formatted = True
+
+        dates = _pd.DatetimeIndex(["2025-06-23", "2025-06-24", "2025-06-25"], tz=tz, name="Date")
+        df_daily = _pd.DataFrame({
+            "Open": [391.0, _np.nan, 366.4],
+            "High": [393.36, 3.7135, 394.4],
+            "Low": [380.0, 3.60, 365.0],
+            "Close": [385.0, 3.68, 370.0],
+            "Adj Close": [385.0, 3.68, 370.0],
+            "Volume": [1000, 1000, 1000],
+            "Dividends": [0.0, 0.0, 0.0],
+            "Stock Splits": [0.0, 0.0, 0.0],
+            "Repaired?": [False, False, False],
+        }, index=dates)
+
+        hourly_idx = _pd.date_range("2025-06-23 08:00", "2025-06-25 16:00", freq="1h", tz=tz)
+        df_hourly = _pd.DataFrame({
+            "Open": 370.0,
+            "High": 375.0,
+            "Low": 365.0,
+            "Close": 370.0,
+            "Adj Close": 370.0,
+            "Volume": 100,
+            "Dividends": 0.0,
+            "Stock Splits": 0.0,
+        }, index=hourly_idx)
+
+        with mock.patch.object(ph, "history", return_value=df_hourly):
+            repaired = ph._reconstruct_intervals_batch(df_daily.copy(), "1d", prepost=False)
+
+        self.assertIsNotNone(repaired)
+        self.assertEqual(len(repaired), 3)
+
 
 if __name__ == '__main__':
     unittest.main()
