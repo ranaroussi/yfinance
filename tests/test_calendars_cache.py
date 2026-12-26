@@ -3,6 +3,8 @@
 import unittest
 from unittest.mock import Mock, patch
 
+import pandas as pd
+
 from yfinance.calendars import Calendars
 
 
@@ -28,6 +30,29 @@ def _earnings_response():
 class TestCalendarCache(unittest.TestCase):
     def setUp(self):
         self.calendars = Calendars(start="2026-09-20", end="2026-09-27")
+
+    def test_empty_calendars_preserve_schema(self):
+        # Yahoo can return column definitions but no rows for a date range.
+        for getter, make_response, kwargs in (
+            (self.calendars.get_splits_calendar, lambda: _response("ACME"), {}),
+            (self.calendars.get_earnings_calendar, _earnings_response,
+             {"filter_most_active": False}),
+        ):
+            with self.subTest(getter=getter.__name__):
+                response = make_response()
+                empty_response = make_response()
+                empty_response.json()["finance"]["result"][0]["documents"][0]["rows"] = []
+                with patch.object(self.calendars._data, "post",
+                                  side_effect=[response, empty_response]):
+                    populated = getter(force=True, **kwargs)
+                    empty = getter(force=True, **kwargs)
+                self.assertTrue(empty.empty)
+                pd.testing.assert_frame_equal(empty, populated.iloc[:0])
+
+    def test_empty_calendar_without_columns(self):
+        empty = pd.DataFrame()
+        result = self.calendars._cleanup_df("splits", empty)
+        pd.testing.assert_frame_equal(result, empty)
 
     def test_changed_date_retries_after_network_failure(self):
         with patch.object(self.calendars._data, "post", side_effect=[
