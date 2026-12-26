@@ -274,7 +274,12 @@ class Calendars:
     def _cleanup_df(self, calendar_type: str, df: pd.DataFrame) -> pd.DataFrame:
         predef_cal: dict = PREDEFINED_CALENDARS[calendar_type]
         if df.empty:
-            return df
+            # An empty result with column definitions should have the same
+            # schema as a populated result. Keep schema-less responses empty.
+            required = [predef_cal["df_index"], *predef_cal["nan_cols"],
+                        *predef_cal["datetime_cols"]]
+            if not set(required).issubset(df.columns):
+                return df
 
         # Convert types
         nan_cols: list = predef_cal["nan_cols"]
