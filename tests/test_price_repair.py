@@ -1052,6 +1052,40 @@ class TestRepairMultidayResample(unittest.TestCase):
                 self.assertNotIn("Stock Splits", df.columns)
                 self._check_resampled(df, interval, days, close)
 
+    def test_reconstruct_intervals_preserves_metadata_on_failed_fetch(self):
+        tz = "Europe/London"
+        ph = PriceHistory(data=None, ticker="TEST", tz=tz)
+        ph._history_metadata = {"currency": "GBp"}
+        ph._history_metadata_formatted = True
+        ph._history_metadata_lazy = False
+
+        dates = _pd.DatetimeIndex(["2026-12-23"], tz=tz, name="Date")
+        df_daily = _pd.DataFrame({
+            "Open": [5.637],
+            "High": [5.666],
+            "Low": [5.50],
+            "Close": [5.60],
+            "Adj Close": [5.60],
+            "Volume": [0],
+            "Dividends": [0.0],
+            "Stock Splits": [0.0],
+            "Repaired?": [False],
+        }, index=dates)
+
+        def fail_nested_history(*args, **kwargs):
+            ph._history_metadata = {}
+            ph._history_metadata_formatted = False
+            ph._history_metadata_lazy = None
+            return _pd.DataFrame()
+
+        with mock.patch.object(ph, "history", side_effect=fail_nested_history):
+            repaired = ph._reconstruct_intervals_batch(df_daily.copy(), "1d", prepost=False)
+
+        self.assertIsNotNone(repaired)
+        self.assertEqual(ph._history_metadata, {"currency": "GBp"})
+        self.assertTrue(ph._history_metadata_formatted)
+        self.assertFalse(ph._history_metadata_lazy)
+
 
 if __name__ == '__main__':
     unittest.main()
