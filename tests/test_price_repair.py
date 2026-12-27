@@ -1055,3 +1055,63 @@ class TestRepairMultidayResample(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestPriceRepairMissingOpenCalibration(unittest.TestCase):
+    # Offline: the finer-grained data used for calibration is built in memory.
+    tz = "America/New_York"
+
+    def _daily(self):
+        # Day 2 is tagged for repair on Close but has no Open. The neighbouring days are good.
+        idx = _pd.date_range("2026-06-01", periods=5, freq="D", tz=self.tz)
+        df = _pd.DataFrame({
+            "Open":      [10.0, 10.2, _np.nan, 10.6, 10.8],
+            "High":      [10.3, 10.4, 10.5,    10.7, 10.9],
+            "Low":       [9.9,  10.1, 10.2,    10.5, 10.7],
+            "Close":     [10.2, 10.3, -1.0,    10.7, 10.9],
+            "Adj Close": [10.2, 10.3, 10.4,    10.7, 10.9],
+            "Volume":    [1000, 1100, 1200,    1300, 1400],
+            "Dividends": [0.0,  0.0,  0.0,     0.0,  0.0],
+        }, index=idx)
+        return df
+
+    def _fine(self):
+        # Hourly data 100x smaller than the daily prices, so repair has to calibrate.
+        rows = []
+        idx = []
+        for day, (o, h, l, c) in enumerate([
+                (0.100, 0.103, 0.099, 0.102),
+                (0.102, 0.104, 0.101, 0.103),
+                (0.104, 0.105, 0.102, 0.104),
+                (0.106, 0.107, 0.105, 0.107),
+                (0.108, 0.109, 0.107, 0.109)]):
+            for hour in range(4):
+                idx.append(_pd.Timestamp("2026-06-01", tz=self.tz) + _pd.Timedelta(days=day, hours=hour))
+                rows.append({
+                    "Open": o + hour * 0.0001, "High": h + hour * 0.0001,
+                    "Low": l + hour * 0.0001, "Close": c + hour * 0.0001,
+                    "Adj Close": c + hour * 0.0001, "Volume": 100.0,
+                    "Dividends": 0.0, "Repaired?": False,
+                })
+        return _pd.DataFrame(rows, index=_pd.DatetimeIndex(idx))
+
+    def test_missing_open_does_not_reach_calibration(self):
+        df = self._daily()
+        df_1h = self._fine()
+
+        ph = yf.scrapers.history.PriceHistory(None, "TEST", self.tz, session=object())
+
+        def fake_history(_self, *args, **kwargs):
+            start = _pd.Timestamp(kwargs["start"]).tz_localize(self.tz)
+            end = _pd.Timestamp(kwargs["end"]).tz_localize(self.tz)
+            return df_1h[(df_1h.index >= start) & (df_1h.index < end)]
+
+        with mock.patch.object(yf.scrapers.history.PriceHistory, "history", fake_history):
+            repaired = ph._reconstruct_intervals_batch(df.copy(), "1d", True)
+
+        # The tagged day was reconstructed from the finer data, scaled up to the daily level.
+        day = _pd.Timestamp("2026-06-01", tz=self.tz) + _pd.Timedelta(days=2)
+        self.assertTrue(repaired["Repaired?"].loc[day])
+        self.assertAlmostEqual(repaired["Close"].loc[day], 10.43, places=6)
+        # The missing Open is still missing: it was never part of the calibration.
+        self.assertTrue(_np.isnan(repaired["Open"].loc[day]))
