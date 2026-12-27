@@ -386,7 +386,7 @@ class PriceHistory:
                 params=params,
                 timeout=timeout
             )
-            if "Will be right back" in data.text or data is None:
+            if data is None or "Will be right back" in data.text:
                 raise YFDataException("*** YAHOO! FINANCE IS CURRENTLY DOWN! ***")
 
             data = data.json()
