@@ -180,6 +180,7 @@ class FundsData:
         Fetches and parses the data from the API.
         """
         result = self._fetch()
+        data = None
         try:
             data = result["quoteSummary"]["result"][0]
             # check quote type
@@ -200,7 +201,7 @@ class FundsData:
             logger.error(f"Failed to get fund data for '{self._symbol}' reason: {e}")
             logger.debug("Got response: ")
             logger.debug("-------------")
-            logger.debug(f" {data}")
+            logger.debug(f" {data if data is not None else result}")
             logger.debug("-------------")
 
     @staticmethod
