@@ -151,6 +151,12 @@ def _download_impl(ctx, tickers, start=None, end=None, actions=False, threads=Tr
                    repair=False, keepna=False, progress=True, period=period_default, interval="1d",
                    prepost=False, rounding=False, timeout=10, session=None,
                    multi_level_index=True):
+    tickers = tickers if isinstance(
+        tickers, (list, set, tuple)) else tickers.replace(',', ' ').split()
+
+    if not tickers:
+        return utils.empty_df()
+
     logger = utils.get_yf_logger()
     session = session or new_session()
 
@@ -166,9 +172,6 @@ def _download_impl(ctx, tickers, start=None, end=None, actions=False, threads=Tr
 
     if ignore_tz is None:
         ignore_tz = interval[-1] not in ('m', 'h')
-
-    tickers = tickers if isinstance(
-        tickers, (list, set, tuple)) else tickers.replace(',', ' ').split()
 
     _tickers_ = []
     for ticker in tickers:

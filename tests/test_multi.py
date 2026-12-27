@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pandas as pd
 
 from tests.context import yfinance as yf
-from yfinance import multi
+from yfinance import multi, utils
 from yfinance.exceptions import YFRateLimitError
 
 
@@ -104,6 +104,27 @@ class TestDownloadThreadSafety(unittest.TestCase):
             df = yf.download(tickers, threads=True, progress=False)
 
         self.assertEqual(set(df.columns.get_level_values('Ticker')), set(tickers))
+
+
+class TestDownloadEmptyTickers(unittest.TestCase):
+
+    def test_empty_tickers_returns_empty_dataframe_without_network(self):
+        """download() with empty tickers returns utils.empty_df() without network calls."""
+        expected = utils.empty_df()
+        cases = [[], (), set(), "", "   ", ", ,"]
+
+        for tickers in cases:
+            for threads in (True, False, 4):
+                with self.subTest(tickers=tickers, threads=threads), \
+                     patch('yfinance.multi.new_session') as mock_session, \
+                     patch('yfinance.multi.YfData') as mock_data, \
+                     patch('yfinance.multi._download_one') as mock_download_one:
+                    df = yf.download(tickers, threads=threads, progress=True)
+
+                pd.testing.assert_frame_equal(df, expected)
+                mock_session.assert_not_called()
+                mock_data.assert_not_called()
+                mock_download_one.assert_not_called()
 
 
 class _FakeTickerAttr:
