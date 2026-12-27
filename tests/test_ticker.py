@@ -1151,6 +1151,187 @@ class TestTickerMiscFinancials(unittest.TestCase):
         self.assertEqual(sum(eps_code in u for u in requested), 1)
         self.assertEqual(data.loc["DilutedEPS", pd.Timestamp("2025-03-31")], 0.80)
 
+    def _run_statement_v2_scenario(
+        self,
+        statement_kind,
+        getter_name,
+        target_key,
+        other_key,
+        legacy_target_points,
+        legacy_other_points,
+        v2_target_points,
+        freq="quarterly",
+        chunked=False,
+    ):
+        """Issue #3147: helper to test cash-flow / balance-sheet dataIdV2 fallback
+        for missing rows, interior gaps, and newer periods missing from legacy."""
+        from unittest.mock import patch, MagicMock
+        import json as _json
+        from yfinance import const
+
+        timescale = {"yearly": "annual", "quarterly": "quarterly", "trailing": "trailing"}[freq]
+        suffix = const.fundamentals_v2_period_suffix[timescale]
+        v2_code = const.fundamentals_v2_fallback_keys[statement_kind][target_key] + "_" + suffix
+        legacy_target_type = timescale + target_key
+        legacy_other_type = timescale + other_key
+        requested = []
+
+        def to_ts(date_str):
+            return int(pd.Timestamp(date_str, tz="UTC").timestamp())
+
+        def fake_cache_get(url=None, **kwargs):
+            requested.append(url)
+            type_keys = url.split("&type=")[1].split("&")[0].split(",")
+            result = []
+            for kf in type_keys:
+                entry = {"meta": {"symbol": ["MU"], "type": [kf]}}
+                if kf == legacy_target_type and legacy_target_points:
+                    entry["timestamp"] = [to_ts(d) for d, _ in legacy_target_points]
+                    entry[kf] = [{"asOfDate": d, "reportedValue": {"raw": v}} for d, v in legacy_target_points]
+                elif kf == legacy_other_type and legacy_other_points:
+                    entry["timestamp"] = [to_ts(d) for d, _ in legacy_other_points]
+                    entry[kf] = [{"asOfDate": d, "reportedValue": {"raw": v}} for d, v in legacy_other_points]
+                elif kf == v2_code and v2_target_points:
+                    entry["timestamp"] = [to_ts(d) for d, _ in v2_target_points]
+                    entry[kf] = [
+                        {"dataIdV2": v2_code[:5], "asOfDate": d, "restatedValue": {"raw": v}}
+                        for d, v in v2_target_points
+                    ]
+                result.append(entry)
+            resp = MagicMock()
+            resp.text = _json.dumps({"timeseries": {"result": result}})
+            return resp
+
+        ticker = yf.Ticker("MU", session=self.session)
+        data_obj = ticker._fundamentals.financials._data
+        data_obj.fundamentals_use_chunked = chunked
+        try:
+            with patch.object(data_obj, "cache_get", side_effect=fake_cache_get):
+                data = getattr(ticker, getter_name)(pretty=False, freq=freq)
+        finally:
+            data_obj.fundamentals_use_chunked = False
+        return data, requested, v2_code
+
+    def test_quarterly_cashflow_v2_fills_newer_period_in_existing_row(self):
+        """Issue #3147: legacy quarterlyOperatingCashFlow stops at 2026-08-31 while
+        EQ7Q1_3M has 2026-11-30; newer quarter is added, legacy values win, and
+        older v2-only dates do not add columns."""
+        data, requested, v2_code = self._run_statement_v2_scenario(
+            statement_kind="cash-flow",
+            getter_name="get_cashflow",
+            target_key="OperatingCashFlow",
+            other_key="FreeCashFlow",
+            legacy_target_points=[("2026-05-31", 2.5e9), ("2026-08-31", 3.1e9)],
+            legacy_other_points=[("2026-05-31", 1.0e9), ("2026-08-31", 1.4e9)],
+            v2_target_points=[
+                ("2026-02-28", 1.9e9),
+                ("2026-05-31", 2.6e9),
+                ("2026-08-31", 3.2e9),
+                ("2026-11-30", 4.2e9),
+            ],
+        )
+
+        self.assertEqual(len(requested), 1)
+        self.assertIn(v2_code, requested[0])
+        self.assertEqual(
+            list(data.columns),
+            [pd.Timestamp("2026-11-30"), pd.Timestamp("2026-08-31"), pd.Timestamp("2026-05-31")],
+        )
+        self.assertEqual(data.loc["OperatingCashFlow", pd.Timestamp("2026-11-30")], 4.2e9)
+        # Existing legacy values must not be overwritten
+        self.assertEqual(data.loc["OperatingCashFlow", pd.Timestamp("2026-08-31")], 3.1e9)
+        self.assertEqual(data.loc["OperatingCashFlow", pd.Timestamp("2026-05-31")], 2.5e9)
+        # Older v2-only date must not add a column
+        self.assertNotIn(pd.Timestamp("2026-02-28"), data.columns)
+        self.assertTrue(pd.isna(data.loc["FreeCashFlow", pd.Timestamp("2026-11-30")]))
+
+    def test_quarterly_balance_sheet_v2_fills_newer_period_in_existing_row(self):
+        """Issue #3147: legacy quarterlyTotalAssets stops at 2026-08-31 while
+        EQYZU_3M has 2026-11-30."""
+        data, requested, v2_code = self._run_statement_v2_scenario(
+            statement_kind="balance-sheet",
+            getter_name="get_balance_sheet",
+            target_key="TotalAssets",
+            other_key="CurrentAssets",
+            legacy_target_points=[("2026-05-31", 70e9), ("2026-08-31", 75e9)],
+            legacy_other_points=[("2026-05-31", 25e9), ("2026-08-31", 28e9)],
+            v2_target_points=[
+                ("2026-02-28", 68e9),
+                ("2026-05-31", 71e9),
+                ("2026-08-31", 76e9),
+                ("2026-11-30", 80e9),
+            ],
+        )
+
+        self.assertEqual(len(requested), 1)
+        self.assertIn(v2_code, requested[0])
+        self.assertEqual(
+            list(data.columns),
+            [pd.Timestamp("2026-11-30"), pd.Timestamp("2026-08-31"), pd.Timestamp("2026-05-31")],
+        )
+        self.assertEqual(data.loc["TotalAssets", pd.Timestamp("2026-11-30")], 80e9)
+        self.assertEqual(data.loc["TotalAssets", pd.Timestamp("2026-08-31")], 75e9)
+        self.assertEqual(data.loc["TotalAssets", pd.Timestamp("2026-05-31")], 70e9)
+        self.assertNotIn(pd.Timestamp("2026-02-28"), data.columns)
+
+    def test_quarterly_cashflow_v2_fills_interior_gap_and_preserves_zero(self):
+        """Issue #3147: missing individual quarters within an existing row are
+        filled from dataIdV2 while preserving existing values including 0.0."""
+        data, requested, _ = self._run_statement_v2_scenario(
+            statement_kind="cash-flow",
+            getter_name="get_cashflow",
+            target_key="OperatingCashFlow",
+            other_key="FreeCashFlow",
+            legacy_target_points=[("2026-05-31", 0.0), ("2026-11-30", 4.1e9)],
+            legacy_other_points=[
+                ("2026-05-31", 1.0e9),
+                ("2026-08-31", 1.4e9),
+                ("2026-11-30", 1.8e9),
+            ],
+            v2_target_points=[
+                ("2026-05-31", 2.5e9),
+                ("2026-08-31", 3.1e9),
+                ("2026-11-30", 4.2e9),
+            ],
+        )
+
+        self.assertEqual(len(requested), 1)
+        self.assertEqual(data.loc["OperatingCashFlow", pd.Timestamp("2026-05-31")], 0.0)
+        self.assertEqual(data.loc["OperatingCashFlow", pd.Timestamp("2026-08-31")], 3.1e9)
+        self.assertEqual(data.loc["OperatingCashFlow", pd.Timestamp("2026-11-30")], 4.1e9)
+
+    def test_quarterly_cashflow_and_balance_sheet_v2_missing_row(self):
+        """Entirely missing OperatingCashFlow and TotalAssets rows are filled from
+        their dataIdV2 codes (including on the chunked-request path)."""
+        cf, requested_cf, cf_code = self._run_statement_v2_scenario(
+            statement_kind="cash-flow",
+            getter_name="get_cashflow",
+            target_key="OperatingCashFlow",
+            other_key="FreeCashFlow",
+            legacy_target_points=[],
+            legacy_other_points=[("2026-08-31", 1.4e9)],
+            v2_target_points=[("2026-08-31", 3.1e9), ("2026-11-30", 4.2e9)],
+            chunked=True,
+        )
+        self.assertGreater(len(requested_cf), 1)
+        self.assertEqual(sum(cf_code in u for u in requested_cf), 1)
+        self.assertEqual(cf.loc["OperatingCashFlow", pd.Timestamp("2026-11-30")], 4.2e9)
+        self.assertEqual(cf.loc["OperatingCashFlow", pd.Timestamp("2026-08-31")], 3.1e9)
+
+        bs, requested_bs, bs_code = self._run_statement_v2_scenario(
+            statement_kind="balance-sheet",
+            getter_name="get_balance_sheet",
+            target_key="TotalAssets",
+            other_key="CurrentAssets",
+            legacy_target_points=[],
+            legacy_other_points=[("2026-08-31", 28e9)],
+            v2_target_points=[("2026-08-31", 75e9), ("2026-11-30", 80e9)],
+        )
+        self.assertEqual(len(requested_bs), 1)
+        self.assertIn(bs_code, requested_bs[0])
+        self.assertEqual(bs.loc["TotalAssets", pd.Timestamp("2026-11-30")], 80e9)
+        self.assertEqual(bs.loc["TotalAssets", pd.Timestamp("2026-08-31")], 75e9)
+
     def test_chunked_fallback_is_sticky(self):
         """After one timeout, subsequent fundamentals fetches must skip the
         fast path so a loop over tickers doesn't eat one timeout per ticker."""

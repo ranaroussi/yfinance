@@ -178,7 +178,7 @@ class Financials:
                     self._data.fundamentals_use_chunked = False
                     raise
 
-        # Keep the dataIdV2 results apart: they are only used to fill missing rows
+        # Keep the dataIdV2 results apart: they are only used to fill missing rows/periods
         v2_raw = []
         legacy_raw = []
         for d in data_raw:
@@ -210,12 +210,36 @@ class Financials:
 
         df.index = df.index.str.replace("^" + timescale, "", regex=True)
 
-        # Fill rows Yahoo left empty under their legacy name from dataIdV2 codes
-        missing = {c: k for c, k in code_to_key.items() if k not in df.index}
-        if missing:
-            df_v2 = self._parse_v2_rows(v2_raw, missing)
+        # Ensure float type before merging v2 data to avoid object-dtype warnings
+        for d in df.columns:
+            df[d] = df[d].astype('float')
+
+        # Fill rows Yahoo left empty under their legacy name, and fill missing
+        # periods (gaps in existing columns or newer periods legacy stopped
+        # returning) in existing rows from dataIdV2 codes without overwriting
+        # legacy values or adding older v2-only columns.
+        if v2_raw and code_to_key:
+            df_v2 = self._parse_v2_rows(v2_raw, code_to_key)
             if not df_v2.empty:
-                df = pd.concat([df, df_v2], sort=False)  # columns sorted below
+                latest_legacy = df.columns.max() if len(df.columns) else None
+                missing_idx = df_v2.index.difference(df.index)
+                existing_idx = df_v2.index.intersection(df.index)
+
+                if len(missing_idx):
+                    df_v2_missing = df_v2.loc[missing_idx].dropna(axis=1, how="all")
+                    if not df_v2_missing.empty:
+                        df = pd.concat([df, df_v2_missing], sort=False)  # columns sorted below
+
+                if len(existing_idx):
+                    df_v2_existing = df_v2.loc[existing_idx]
+                    keep_cols = [
+                        c for c in df_v2_existing.columns
+                        if latest_legacy is None or c in df.columns or c > latest_legacy
+                    ]
+                    if keep_cols:
+                        df_v2_existing = df_v2_existing[keep_cols].dropna(axis=1, how="all")
+                        if not df_v2_existing.empty:
+                            df = df.combine_first(df_v2_existing)
 
         # Ensure float type, not object
         for d in df.columns:
