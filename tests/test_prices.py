@@ -50,6 +50,10 @@ class TestPriceHistory(unittest.TestCase):
             "1mo": _pd.offsets.MonthBegin(),
             "3mo": _pd.offsets.QuarterBegin(),
         }
+        # A period of a year always contains market holidays and overnight gaps, so the series is
+        # regular only for some tickers and intervals. Assert the frequency where the data really
+        # is regular, and assert it is absent where it is not, so the test does not depend on the
+        # day it runs.
         for interval, freq in expected_freq.items():
             with self.subTest(interval=interval):
                 for tkr in tkrs:
@@ -59,15 +63,23 @@ class TestPriceHistory(unittest.TestCase):
                         continue
                     if interval == "3mo":
                         freq = _pd.offsets.QuarterBegin(startingMonth=df.index[0].month)
-                    self.assertIsNotNone(
-                        df.index.freq,
-                        f"{interval} freq missing for {tkr}",
-                    )
-                    self.assertEqual(
-                        df.index.freq,
-                        freq,
-                        f"{interval} freq wrong for {tkr}: {df.index.freq}",
-                    )
+                    # Calendar intervals keep a regular frequency whatever the month lengths.
+                    gaps = df.index.to_series().diff().dropna()
+                    if interval in ("1wk", "1mo", "3mo") or (len(gaps) > 0 and gaps.nunique() == 1):
+                        self.assertIsNotNone(
+                            df.index.freq,
+                            f"{interval} freq missing for {tkr}",
+                        )
+                        self.assertEqual(
+                            df.index.freq,
+                            freq,
+                            f"{interval} freq wrong for {tkr}: {df.index.freq}",
+                        )
+                    else:
+                        self.assertIsNone(
+                            df.index.freq,
+                            f"{interval} freq should be absent for {tkr} (irregular gaps) but is {df.index.freq}",
+                        )
 
     def test_download_multi_large_interval(self):
         tkrs = ["BHP.AX", "IMP.JO", "BP.L", "PNL.L", "INTC"]
@@ -481,7 +493,8 @@ class TestPriceHistory(unittest.TestCase):
 
         # Setup
         tkr = "AMZN"
-        special_day = _dt.date(2024, 11, 29)
+        # Latest USA Thanksgiving half-day: Yahoo only serves 730 days of 1h data.
+        special_day = _dt.date(2026, 11, 27)
         time_early_close = _dt.time(13)
         dat = yf.Ticker(tkr, session=self.session)
 
