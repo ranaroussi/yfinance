@@ -1425,20 +1425,47 @@ class PriceHistory:
                 # - step 2: USD -> FX
                 fx2_tkr = f'{fx}=X'
 
-            # The FX ticker takes this ticker's timezone. Only the last close of a
-            # 1-month fetch is used, so a day-boundary difference does not change the rate.
+            # Convert each dividend with the FX quote on or before its own date, so that a fixed
+            # historical request keeps its result when a later exchange rate moves.
+            div_mask = dividends['currency'] == c
+            div_dts = dividends.index[div_mask]
             fx_dat = PriceHistory(self._data, fx_tkr, self.tz, self.session)
-            fx_rate = fx_dat.history(period='1mo', repair=repair)['Close'].iloc[-1]
+            rates = self._fx_rates_for_dates(fx_dat, div_dts, repair)
             if reverse:
-                fx_rate = 1/fx_rate
-            dividends.loc[dividends['currency']==c, 'Dividends'] *= fx_rate
+                rates = 1/rates
             if fx2_tkr is not None:
                 fx2_dat = PriceHistory(self._data, fx2_tkr, self.tz, self.session)
-                fx2_rate = fx2_dat.history(period='1mo', repair=repair)['Close'].iloc[-1]
-                dividends.loc[dividends['currency']==c, 'Dividends'] *= fx2_rate
+                rates = rates * self._fx_rates_for_dates(fx2_dat, div_dts, repair)
+            dividends.loc[div_mask, 'Dividends'] = dividends.loc[div_mask, 'Dividends'].to_numpy() * rates
 
         dividends['currency'] = fx
         return dividends
+
+    def _fx_rates_for_dates(self, fx_dat, dts, repair):
+        # Return one FX rate per date: the last close on or before that calendar day. FX closes are
+        # daily, so weekends and holidays reuse the previous close, and a date before the first
+        # available close uses the earliest one.
+        start_d = (dts.min() - pd.Timedelta(days=10)).date()
+        end_d = (dts.max() + pd.Timedelta(days=2)).date()
+        closes = fx_dat.history(start=start_d, end=end_d, repair=repair)['Close']
+        if closes is None or len(closes) == 0:
+            raise ValueError(f"No FX data for {fx_dat.ticker} between {start_d} and {end_d}")
+
+        closes = closes.copy()
+        closes.index = pd.to_datetime(closes.index)
+        if closes.index.tz is not None:
+            closes.index = closes.index.tz_convert(self.tz).tz_localize(None)
+        closes.index = closes.index.normalize()
+        closes = closes.sort_index()
+        closes = closes[~closes.index.duplicated(keep='last')]
+
+        days = pd.to_datetime(dts)
+        if days.tz is not None:
+            days = days.tz_convert(self.tz).tz_localize(None)
+        days = days.normalize()
+
+        rates = closes.reindex(closes.index.union(days)).sort_index().ffill().bfill().reindex(days)
+        return rates.to_numpy()
 
     @utils.log_indent_decorator
     def _fix_unit_mixups(self, df, interval, tz_exchange, prepost):

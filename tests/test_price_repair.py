@@ -1055,3 +1055,55 @@ class TestRepairMultidayResample(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestDividendsConvertFxUsesHistoricalRate(unittest.TestCase):
+    # Offline: the FX feed is fixed, and only the dates in it matter.
+    tz = "UTC"
+
+    def _convert(self, recent_rate):
+        dividends = _pd.DataFrame(
+            {"Dividends": [1.0, 1.0], "currency": ["USD", "USD"]},
+            index=_pd.DatetimeIndex(["2024-01-09", "2024-04-09"], tz=self.tz),
+        )
+        fx = _pd.DataFrame(
+            {"Close": [0.5, 0.9, recent_rate]},
+            index=_pd.DatetimeIndex(["2024-01-08", "2024-04-08", "2026-12-04"], tz=self.tz),
+        )
+
+        def fake_history(_self, *args, **kwargs):
+            if "period" in kwargs:
+                return fx
+            start = _pd.Timestamp(kwargs["start"]).tz_localize(self.tz)
+            end = _pd.Timestamp(kwargs["end"]).tz_localize(self.tz)
+            return fx[(fx.index >= start) & (fx.index <= end)]
+
+        ph = yf.scrapers.history.PriceHistory(None, "TEST", self.tz, session=object())
+        with mock.patch.object(yf.scrapers.history.PriceHistory, "history", fake_history):
+            return ph._dividends_convert_fx(dividends, "GBP", repair=True)
+
+    def test_uses_rate_on_or_before_each_dividend_date(self):
+        for recent_rate in (0.2, 0.7):
+            with self.subTest(recent_rate=recent_rate):
+                out = self._convert(recent_rate)
+                self.assertEqual(out["Dividends"].tolist(), [0.5, 0.9])
+
+    def test_weekend_dividend_reuses_the_previous_close(self):
+        dividends = _pd.DataFrame(
+            {"Dividends": [1.0], "currency": ["USD"]},
+            index=_pd.DatetimeIndex(["2024-01-07"], tz=self.tz),  # a Sunday
+        )
+        fx = _pd.DataFrame(
+            {"Close": [0.5]},
+            index=_pd.DatetimeIndex(["2024-01-05"], tz=self.tz),  # the Friday
+        )
+
+        def fake_history(_self, *args, **kwargs):
+            if "period" in kwargs:
+                return fx
+            return fx
+
+        ph = yf.scrapers.history.PriceHistory(None, "TEST", self.tz, session=object())
+        with mock.patch.object(yf.scrapers.history.PriceHistory, "history", fake_history):
+            out = ph._dividends_convert_fx(dividends, "GBP", repair=True)
+        self.assertAlmostEqual(out["Dividends"].iloc[0], 0.5)
