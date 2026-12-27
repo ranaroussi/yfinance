@@ -1055,3 +1055,35 @@ class TestRepairMultidayResample(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestPriceRepairKeepsRepairOnRowsWithMissingPrice(unittest.TestCase):
+    # Offline: a synthetic daily frame with one dividend missing from Adj Close.
+    tz = "America/New_York"
+
+    def _frame(self):
+        idx = _pd.date_range("2025-01-06", periods=5, freq="D", tz=self.tz)
+        return _pd.DataFrame({
+            "Open":         [100.0, _np.nan, 100.0, 90.0, 90.0],
+            "High":         [100.5, 100.5,   100.5, 90.5, 90.5],
+            "Low":          [99.5,  99.5,    99.5,  89.5, 89.5],
+            "Close":        [100.0, 100.0,   90.0,  90.0, 90.0],
+            "Adj Close":    [100.0, 100.0,   90.0,  90.0, 90.0],
+            "Volume":       [1000.0] * 5,
+            "Dividends":    [0.0, 0.0, 10.0, 0.0, 0.0],
+            "Stock Splits": [0.0] * 5,
+        }, index=idx)
+
+    def test_repair_survives_restoring_the_missing_price(self):
+        df = self._frame()
+        missing_open_day = df.index[1]
+
+        ph = yf.scrapers.history.PriceHistory(None, "TEST", self.tz, session=object())
+        ph._history_metadata = {"currency": "USD"}
+        repaired = ph._fix_bad_div_adjust(df, "1d", True, "USD")
+
+        # The dividend is missing from Adj Close, so the rows before the ex-date are adjusted
+        # from 100 to 99.9. The row with the missing Open is one of them.
+        self.assertAlmostEqual(repaired["Adj Close"].loc[missing_open_day], 99.9, places=6)
+        # The price that was missing is still missing.
+        self.assertTrue(_np.isnan(repaired["Open"].loc[missing_open_day]))

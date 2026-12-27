@@ -1899,6 +1899,17 @@ class PriceHistory:
 
         return df
 
+    @staticmethod
+    def _restore_missing_prices(df, missing):
+        # Put back only the prices that were missing before forward-filling, leaving any value
+        # repaired in the meantime alone. Rows that no longer exist (intraday resampling) are skipped.
+        dts = df.index.intersection(missing.index)
+        if len(dts) == 0:
+            return
+
+        mask = missing.loc[dts]
+        df.loc[dts, missing.columns] = df.loc[dts, missing.columns].mask(mask)
+
     @utils.log_indent_decorator
     def _fix_bad_div_adjust(self, df, interval, prepost, currency):
         # Look for dividend issues:
@@ -1951,8 +1962,9 @@ class PriceHistory:
         OHLCA = ['Open', 'High', 'Low', 'Close', 'Adj Close']
         f_nan_prices = df2[OHLCA].isna().any(axis=1)
         if f_nan_prices.any():
-            # Forward-fill NaN prices. Will restore original values at end.
-            df2_nan_prices = df2.loc[f_nan_prices, OHLCA].copy()
+            # Forward-fill NaN prices. Only the missing cells are restored at the end, so a price
+            # repaired on one of these rows is not overwritten by its old value.
+            df2_nan_prices = df2.loc[f_nan_prices, OHLCA].isna()
             df2.loc[:, OHLCA] = df2.loc[:, OHLCA].ffill()
         else:
             df2_nan_prices = None
@@ -2379,7 +2391,7 @@ class PriceHistory:
         if not div_status_df[checks].any().any():
             # Perfect
             if df2_nan_prices is not None:
-                df2.loc[df2_nan_prices.index, OHLCA] = df2_nan_prices
+                self._restore_missing_prices(df2, df2_nan_prices)
             if df_modified:
                 if intraday:
                     # Carefully apply repairs to original intraday df
@@ -2731,7 +2743,7 @@ class PriceHistory:
                 df2 = df2_intraday
 
             if df2_nan_prices is not None:
-                df2.loc[df2_nan_prices.index, OHLCA] = df2_nan_prices
+                self._restore_missing_prices(df2, df2_nan_prices)
             if not df2_nan.empty:
                 df2 = pd.concat([df2, df2_nan]).sort_index()
             return df2
@@ -3092,7 +3104,7 @@ class PriceHistory:
             df2 = df2_intraday
 
         if df2_nan_prices is not None:
-            df2.loc[df2_nan_prices.index, OHLCA] = df2_nan_prices
+            self._restore_missing_prices(df2, df2_nan_prices)
         if not df2_nan.empty:
             df2 = pd.concat([df2, df2_nan]).sort_index()
 
