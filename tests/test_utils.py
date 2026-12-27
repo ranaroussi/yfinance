@@ -28,6 +28,8 @@ from yfinance.utils import (
     _parse_user_dt,
     _interval_to_timedelta,
     fix_Yahoo_returning_live_separate,
+    fix_Yahoo_returning_prepost_unrequested,
+    format_history_metadata,
     require_repair_dependencies,
 )
 
@@ -369,6 +371,96 @@ class TestRepairDependencies(unittest.TestCase):
                 patch("yfinance.multi._download_impl", return_value="sentinel") as mock_impl:
             self.assertEqual(yf.download("MSFT", period="5d", progress=False), "sentinel")
         mock_impl.assert_called_once()
+
+
+class TestFormatHistoryMetadata(unittest.TestCase):
+    TZ = "America/New_York"
+    REG_PERIOD = [[{"timezone": "EST", "start": 1704378600, "end": 1704402000, "gmtoffset": -18000}]]
+    PRE_PERIOD = [[{"timezone": "EST", "start": 1704358800, "end": 1704378600, "gmtoffset": -18000}]]
+    POST_PERIOD = [[{"timezone": "EST", "start": 1704402000, "end": 1704416400, "gmtoffset": -18000}]]
+    PREPOST_COLS = ["pre_start", "pre_end", "start", "end", "post_start", "post_end"]
+
+    def _format(self, trading_periods):
+        md = {"exchangeTimezoneName": self.TZ, "tradingPeriods": trading_periods}
+        return format_history_metadata(md)["tradingPeriods"]
+
+    def test_empty_list_and_nested_empty_lists(self):
+        for tps in ([], [[]], [[], []]):
+            with self.subTest(tps=tps):
+                df = self._format(tps)
+                self.assertIsInstance(df, pd.DataFrame)
+                self.assertTrue(df.empty)
+                self.assertEqual(list(df.columns), ["start", "end"])
+                self.assertEqual(df.index.name, "Date")
+                self.assertEqual(str(df.index.tz), self.TZ)
+
+    def test_empty_list_compatible_with_prepost_filter(self):
+        df = self._format([])
+        quotes = pd.DataFrame(
+            {"Open": [100.0, 101.0], "Close": [101.0, 102.0]},
+            index=pd.date_range("2024-01-04 09:30", periods=2, freq="1h", tz=self.TZ),
+        )
+        filtered = fix_Yahoo_returning_prepost_unrequested(quotes.copy(), "1h", df)
+        self.assertTrue(filtered.equals(quotes))
+
+    def test_list_with_regular_periods(self):
+        df = self._format(self.REG_PERIOD)
+        self.assertEqual(len(df), 1)
+        self.assertEqual(list(df.columns), ["start", "end"])
+        self.assertEqual(df.index.name, "Date")
+        self.assertEqual(str(df.index.tz), self.TZ)
+        self.assertEqual(df["start"].iloc[0], pd.Timestamp("2024-01-04 09:30:00", tz=self.TZ))
+        self.assertEqual(df["end"].iloc[0], pd.Timestamp("2024-01-04 16:00:00", tz=self.TZ))
+
+    def test_dict_empty_or_missing_pre_post_with_regular(self):
+        cases = [
+            {"pre": [], "post": [], "regular": self.REG_PERIOD},
+            {"pre": [[]], "post": [[]], "regular": self.REG_PERIOD},
+            {"regular": self.REG_PERIOD},
+        ]
+        for tps in cases:
+            with self.subTest(tps=tps):
+                df = self._format(tps)
+                self.assertEqual(len(df), 1)
+                self.assertEqual(list(df.columns), self.PREPOST_COLS)
+                self.assertEqual(df.index.name, "Date")
+                self.assertEqual(str(df.index.tz), self.TZ)
+                self.assertEqual(df["start"].iloc[0], pd.Timestamp("2024-01-04 09:30:00", tz=self.TZ))
+                self.assertEqual(df["end"].iloc[0], pd.Timestamp("2024-01-04 16:00:00", tz=self.TZ))
+                for col in ("pre_start", "pre_end", "post_start", "post_end"):
+                    self.assertTrue(pd.isna(df[col].iloc[0]))
+
+    def test_dict_partial_pre_or_post_with_regular(self):
+        df_pre_only = self._format({"pre": self.PRE_PERIOD, "post": [], "regular": self.REG_PERIOD})
+        self.assertEqual(df_pre_only["pre_start"].iloc[0], pd.Timestamp("2024-01-04 04:00:00", tz=self.TZ))
+        self.assertTrue(pd.isna(df_pre_only["post_start"].iloc[0]))
+
+        df_post_only = self._format({"pre": [], "post": self.POST_PERIOD, "regular": self.REG_PERIOD})
+        self.assertTrue(pd.isna(df_post_only["pre_start"].iloc[0]))
+        self.assertEqual(df_post_only["post_end"].iloc[0], pd.Timestamp("2024-01-04 20:00:00", tz=self.TZ))
+
+    def test_dict_empty_or_missing_regular(self):
+        cases = [
+            {},
+            {"regular": []},
+            {"pre": [], "post": []},
+            {"pre": [], "post": [], "regular": []},
+            {"pre": self.PRE_PERIOD, "post": [], "regular": []},
+        ]
+        for tps in cases:
+            with self.subTest(tps=tps):
+                df = self._format(tps)
+                self.assertIsInstance(df, pd.DataFrame)
+                self.assertTrue(df.empty)
+                self.assertEqual(list(df.columns), self.PREPOST_COLS)
+                self.assertEqual(df.index.name, "Date")
+                self.assertEqual(str(df.index.tz), self.TZ)
+
+    def test_idempotent_on_already_formatted_metadata(self):
+        md = {"exchangeTimezoneName": self.TZ, "tradingPeriods": self.REG_PERIOD}
+        first = format_history_metadata(md)
+        second = format_history_metadata(first)
+        self.assertTrue(first["tradingPeriods"].equals(second["tradingPeriods"]))
 
 
 if __name__ == "__main__":
