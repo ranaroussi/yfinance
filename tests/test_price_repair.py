@@ -1053,5 +1053,53 @@ class TestRepairMultidayResample(unittest.TestCase):
                 self._check_resampled(df, interval, days, close)
 
 
+class TestFixBadDivAdjust(unittest.TestCase):
+    # Offline unit tests for _fix_bad_div_adjust().
+    tz = "Europe/London"
+
+    def _make_price_history(self, currency="GBp"):
+        ph = PriceHistory(data=None, ticker="TEST.L", tz=self.tz)
+        ph._history_metadata = {"currency": currency, "exchangeTimezoneName": self.tz}
+        return ph
+
+    def test_001x_price_drop_on_ex_div_day_uses_scaled_div_pct(self):
+        # Price drops ~100x on ex-div day (e.g. GBp -> GBP: 1000 -> 10) while
+        # the 0.50 dividend is 5% of the post-drop price (true_adjust = 0.95).
+        # Yahoo computed Adj Close against the un-dropped 1000 close
+        # (present_adj = 1 - 0.50 / 1000 = 0.9995). Previously true_adjust
+        # multiplied the prior Close by 100 instead of 0.01 (0.999995), so
+        # present_adj looked close enough and Adj Close was left unrepaired.
+        idx = _pd.date_range("2024-01-01", periods=5, freq="B", tz=self.tz)
+        pre_close = [1020.0, 1000.0]
+        yahoo_adj = 1.0 - 0.50 / 1000.0
+        df = _pd.DataFrame({
+            "Open": [1015.0, 1000.0, 10.0, 9.85, 9.85],
+            "High": [1025.0, 1005.0, 10.0, 9.90, 9.90],
+            "Low": [1010.0, 995.0, 9.80, 9.80, 9.80],
+            "Close": [pre_close[0], pre_close[1], 9.85, 9.85, 9.85],
+            "Adj Close": [pre_close[0] * yahoo_adj, pre_close[1] * yahoo_adj, 9.85, 9.85, 9.85],
+            "Volume": [10000, 10000, 10000, 10000, 10000],
+            "Dividends": [0.0, 0.0, 0.50, 0.0, 0.0],
+            "Stock Splits": [0.0, 0.0, 0.0, 0.0, 0.0],
+        }, index=idx)
+
+        repaired = self._make_price_history()._fix_bad_div_adjust(
+            df.copy(), "1d", prepost=False, currency="GBp"
+        )
+
+        expected_adj = 1.0 - 0.50 / (1000.0 * 0.01)  # 0.95
+        self.assertTrue(
+            _np.isclose(
+                repaired["Adj Close"].iloc[:2].to_numpy(),
+                _np.array(pre_close) * expected_adj,
+                rtol=1e-6,
+            ).all()
+        )
+        self.assertTrue(_np.isclose(repaired["Adj Close"].iloc[2:], [9.85, 9.85, 9.85]).all())
+        self.assertAlmostEqual(repaired["Dividends"].iloc[2], 0.50)
+        self.assertTrue(repaired["Repaired?"].iloc[:2].all())
+        self.assertFalse(repaired["Repaired?"].iloc[2:].any())
+
+
 if __name__ == '__main__':
     unittest.main()

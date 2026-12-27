@@ -2053,7 +2053,7 @@ class PriceHistory:
                 # Price has dropped ~100x on ex-div day, need to fix immediately.
                 drop = df2['Close'].iloc[div_idx-1]*0.01 - df2['Low'].iloc[div_idx]
                 div_pct = div / (df2['Close'].iloc[div_idx-1]*0.01)
-                true_adjust = 1.0 - div / (df2['Close'].iloc[div_idx-1]*100)
+                true_adjust = 1.0 - div_pct
                 present_adj = df2['Adj Close'].iloc[div_idx-1] / df2['Close'].iloc[div_idx-1]
                 if not isclose(present_adj, true_adjust, rel_tol = 0.025):
                     df2.loc[:dt-_datetime.timedelta(seconds=1), 'Adj Close'] = true_adjust * df2['Close'].loc[:dt-_datetime.timedelta(seconds=1)]
