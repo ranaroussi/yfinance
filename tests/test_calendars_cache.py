@@ -3,6 +3,9 @@
 import unittest
 from unittest.mock import Mock, patch
 
+from requests import exceptions
+
+from yfinance._http import HTTPError
 from yfinance.calendars import Calendars
 
 
@@ -74,6 +77,27 @@ class TestCalendarCache(unittest.TestCase):
             self.assertEqual(post.call_count, 3)
             self.assertEqual(self.calendars.get_splits_calendar(force=True).index.tolist(), ["NEW"])
             self.assertEqual(post.call_count, 4)
+
+    def test_failed_most_active_fetch_omits_filter(self):
+        quotes = {"quotes": [{"symbol": "SMALL", "marketCap": 20_000_000},
+                             {"symbol": "BIG", "marketCap": 200_000_000}]}
+        # screen() raises the HTTPError of the session's backend
+        for error in (HTTPError, exceptions.HTTPError):
+            with self.subTest(error=error.__module__):
+                calendars = Calendars(start="2026-09-20", end="2026-09-27")
+                with patch("yfinance.calendars.screen",
+                           side_effect=[error("HTTP Error 500"), quotes, error("HTTP Error 500"), quotes]), \
+                        patch.object(calendars._data, "post", side_effect=lambda *a, **k: _earnings_response()) as post:
+                    for market_cap in (100_000_000, 100_000_000, 10_000_000, 100_000_000, 10_000_000):
+                        result = calendars.get_earnings_calendar(market_cap=market_cap)
+                        self.assertEqual(result.index.tolist(), ["ACME"])
+
+                tickers = [[operand["operands"][1] for group in call.kwargs["body"]["query"]["operands"]
+                            if group["operator"] == "OR" for operand in group["operands"]
+                            if operand["operands"][0] == "ticker"]
+                           for call in post.call_args_list]
+                # The failed fetch does not replace the cached filter for the first market cap
+                self.assertEqual(tickers, [[], ["BIG"], [], ["BIG"], ["SMALL", "BIG"]])
 
     def test_earnings_market_cap_and_force_refresh_most_active_filter(self):
         quotes = [
