@@ -86,15 +86,17 @@ class Holders:
 
         try:
             data = result["quoteSummary"]["result"][0]
+            if not isinstance(data, dict):
+                raise TypeError(f"Expected dict for holders data, got {type(data).__name__}")
             # parse "institutionOwnership", "fundOwnership", "majorDirectHolders", "majorHoldersBreakdown", "insiderTransactions", "insiderHolders", "netSharePurchaseActivity"
-            self._parse_institution_ownership(data.get("institutionOwnership", {}))
-            self._parse_fund_ownership(data.get("fundOwnership", {}))
+            self._parse_institution_ownership(data.get("institutionOwnership") or {})
+            self._parse_fund_ownership(data.get("fundOwnership") or {})
             # self._parse_major_direct_holders(data.get("majorDirectHolders", {}))  # need more data to investigate
-            self._parse_major_holders_breakdown(data.get("majorHoldersBreakdown", {}))
-            self._parse_insider_transactions(data.get("insiderTransactions", {}))
-            self._parse_insider_holders(data.get("insiderHolders", {}))
-            self._parse_net_share_purchase_activity(data.get("netSharePurchaseActivity", {}))
-        except (KeyError, IndexError):
+            self._parse_major_holders_breakdown(data.get("majorHoldersBreakdown") or {})
+            self._parse_insider_transactions(data.get("insiderTransactions") or {})
+            self._parse_insider_holders(data.get("insiderHolders") or {})
+            self._parse_net_share_purchase_activity(data.get("netSharePurchaseActivity") or {})
+        except (KeyError, IndexError, TypeError):
             if not YfConfig.debug.hide_exceptions:
                 raise
             raise YFDataException("Failed to parse holders json data.")
