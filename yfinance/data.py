@@ -242,7 +242,7 @@ class YfData(metaclass=SingletonMeta):
                 url='https://fc.yahoo.com',
                 timeout=timeout,
                 allow_redirects=True)
-        except requests.exceptions.DNSError as e:
+        except getattr(requests.exceptions, "DNSError", ()) as e:
             # Possible because url on some privacy/ad blocklists.
             # Can ignore because have second strategy.
             utils.get_yf_logger().debug("Handling DNS error on cookie fetch: " + str(e))

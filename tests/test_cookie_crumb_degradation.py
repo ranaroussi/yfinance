@@ -41,6 +41,42 @@ class TestCookieFetchDegradation(_DegradeTestBase):
             side_effect=requests.exceptions.Timeout("curl: (28) Connection timed out"))
         self.assertFalse(self.data._get_cookie_basic(timeout=30))
 
+    def test_fc_yahoo_plain_requests_transient_error_no_attribute_error(self):
+        # Plain requests has no requests.exceptions.DNSError; transient errors
+        # (including DNS ConnectionError and Timeout) must degrade cleanly
+        # instead of crashing with AttributeError.
+        import requests as stdlib_requests
+        self.assertFalse(hasattr(stdlib_requests.exceptions, "DNSError"))
+        with mock.patch("yfinance.data.requests", stdlib_requests):
+            for exc in (
+                stdlib_requests.exceptions.ConnectionError("Failed to resolve 'fc.yahoo.com'"),
+                stdlib_requests.exceptions.Timeout("timed out"),
+            ):
+                self.data._session.get = mock.MagicMock(side_effect=exc)
+                self.assertFalse(self.data._get_cookie_basic(timeout=30))
+
+    def test_fc_yahoo_plain_requests_non_transient_error_reraises_original(self):
+        # With plain requests backend, non-transient errors must still
+        # propagate as-is rather than being masked by AttributeError.
+        import requests as stdlib_requests
+        with mock.patch("yfinance.data.requests", stdlib_requests):
+            self.data._session.get = mock.MagicMock(side_effect=RuntimeError("unexpected"))
+            with self.assertRaisesRegex(RuntimeError, "unexpected"):
+                self.data._get_cookie_basic(timeout=30)
+
+    def test_fc_yahoo_dns_error_is_handled_when_backend_defines_it(self):
+        # When the backend exposes requests.exceptions.DNSError (curl_cffi),
+        # DNS errors are caught and return False so the fallback strategy runs.
+        class _FakeDNSError(Exception):
+            pass
+
+        fake_requests = mock.MagicMock()
+        fake_requests.exceptions.DNSError = _FakeDNSError
+        with mock.patch("yfinance.data.requests", fake_requests):
+            self.data._session.get = mock.MagicMock(
+                side_effect=_FakeDNSError("Could not resolve host: fc.yahoo.com"))
+            self.assertFalse(self.data._get_cookie_basic(timeout=30))
+
     def test_getcrumb_429_degrades_to_no_crumb_request(self):
         # getcrumb returning 429 must not abort the request: chart API
         # works without a crumb.
