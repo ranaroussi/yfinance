@@ -1044,7 +1044,7 @@ class TestPriceRepairZeroesPrepost(unittest.TestCase):
             return df_1h[f]
 
         df_bad = df_1d.copy()
-        df_bad.loc[dt_bad, ["Open", "High", "Low", "Close", "Adj Close"]] = _np.nan
+        df_bad.loc[dt_bad, ["Open", "High", "Low", "Close", "Adj Close", "Volume"]] = _np.nan
         ph = yf.scrapers.history.PriceHistory(None, "TEST", self.tz, session=object())
         ph._history_metadata = {"hasPrePostMarketData": has_prepost}
         with mock.patch.object(yf.scrapers.history.PriceHistory, "history", fake_history):
@@ -1053,20 +1053,20 @@ class TestPriceRepairZeroesPrepost(unittest.TestCase):
 
     def test_repair_zeroes_daily_ignores_prepost(self):
         # Ticker has pre/post-market trading. Yahoo's daily prices only cover
-        # regular hours, so reconstruction must not use pre/post prices.
+        # regular hours, so reconstruction must not use pre/post prices or volume.
         days = self._days()
         df_1d = _pd.DataFrame([self._bar(100 + i, 103 + i, 99 + i, 102 + i, 7000) for i in range(5)], index=days)
         bars_1h = []
         for i, d in enumerate(days):
             o, hi, lo, c = 100 + i, 103 + i, 99 + i, 102 + i
             for hr in range(4, 9):  # pre-market
-                bars_1h.append((d + _pd.Timedelta(hours=hr), self._bar(o - 8, o - 5, o - 9, o - 6, 0), False))
+                bars_1h.append((d + _pd.Timedelta(hours=hr), self._bar(o - 8, o - 5, o - 9, o - 6, 500 if hr == 8 else 0), False))
             bars_1h.append((d + _pd.Timedelta(hours=9, minutes=30), self._bar(o, hi, o - 0.5, o + 1, 1000), True))
             for hr in range(10, 15):
                 bars_1h.append((d + _pd.Timedelta(hours=hr, minutes=30), self._bar(o + 1, o + 2, lo, o + 1, 1000), True))
             bars_1h.append((d + _pd.Timedelta(hours=15, minutes=30), self._bar(o + 1, c + 0.5, o + 0.5, c, 1000), True))
             for hr in range(16, 20):  # post-market
-                bars_1h.append((d + _pd.Timedelta(hours=hr), self._bar(c + 6, c + 9, c + 5, c + 8, 0), False))
+                bars_1h.append((d + _pd.Timedelta(hours=hr), self._bar(c + 6, c + 9, c + 5, c + 8, 800 if hr == 16 else 0), False))
 
         repaired_df, requested = self._repair(df_1d, bars_1h, True, days[2])
 
