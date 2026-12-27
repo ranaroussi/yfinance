@@ -40,7 +40,7 @@ class Fundamentals:
         try:
             data = self._data.get_raw_json(f"{_QUOTE_SUMMARY_URL_}/{self._symbol}", params=params)
             module = data['quoteSummary']['result'][0]['earnings']
-        except (HTTPError, TypeError, KeyError, IndexError) as e:
+        except (*HTTPError, TypeError, KeyError, IndexError) as e:
             if not YfConfig.debug.hide_exceptions:
                 raise
             utils.get_yf_logger().error(f"{self._symbol}: failed to fetch earnings: {e}")

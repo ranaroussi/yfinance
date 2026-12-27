@@ -33,7 +33,19 @@ else:
     HAS_CURL_CFFI = False
 
 requests = _backend
-HTTPError = _backend.exceptions.HTTPError
+
+# Always a tuple of HTTPError classes for use in `except` / `isinstance`.
+# When curl_cffi is active, callers may still supply a plain `requests.Session`
+# (accepted by `is_supported_session`), whose `raise_for_status()` raises
+# `requests.exceptions.HTTPError` rather than `curl_cffi`'s HTTPError.
+if HAS_CURL_CFFI:
+    try:
+        import requests as _stdlib_requests
+        HTTPError = (_backend.exceptions.HTTPError, _stdlib_requests.exceptions.HTTPError)
+    except ImportError:
+        HTTPError = (_backend.exceptions.HTTPError,)
+else:
+    HTTPError = (_backend.exceptions.HTTPError,)
 
 _FALLBACK_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
