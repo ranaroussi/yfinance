@@ -1,9 +1,13 @@
 """Offline checks for calendar requests and their local cache."""
 
+import json
 import unittest
 from unittest.mock import Mock, patch
 
+import pandas as pd
+
 from yfinance.calendars import Calendars
+from yfinance.exceptions import YFException
 
 
 def _response(symbol, payable_on="2026-09-21"):
@@ -96,6 +100,56 @@ class TestCalendarCache(unittest.TestCase):
                          [["BIG"], ["SMALL", "BIG"], ["NEW"]])
         self.assertEqual(screen.call_count, 3)
         self.assertEqual(post.call_count, 3)
+
+    def test_json_decode_error_returns_empty_df_and_preserves_cache(self):
+        bad_response = Mock(json=Mock(side_effect=json.JSONDecodeError("Expecting value", "", 0)))
+        with patch.object(self.calendars._data, "post", side_effect=[
+            _response("OLD"), bad_response, _response("NEW")
+        ]) as post:
+            old = self.calendars.get_splits_calendar()
+            failed = self.calendars.get_splits_calendar(start="2026-10-01", end="2026-10-07")
+            self.assertIsInstance(failed, pd.DataFrame)
+            self.assertTrue(failed.empty)
+            self.assertIs(self.calendars.get_splits_calendar(), old)
+            self.assertEqual(post.call_count, 2)
+
+            recovered = self.calendars.get_splits_calendar(start="2026-10-01", end="2026-10-07")
+            self.assertEqual(recovered.index.tolist(), ["NEW"])
+            self.assertEqual(post.call_count, 3)
+
+    def test_earnings_calendar_json_decode_error_returns_empty_df(self):
+        bad_response = Mock(json=Mock(side_effect=json.JSONDecodeError("Expecting value", "", 0)))
+        with patch.object(self.calendars._data, "post", return_value=bad_response):
+            result = self.calendars.get_earnings_calendar(filter_most_active=False)
+        self.assertIsInstance(result, pd.DataFrame)
+        self.assertTrue(result.empty)
+
+    def test_malformed_json_payloads_return_empty_df(self):
+        payloads = [
+            {},
+            None,
+            {"finance": None},
+            {"finance": {}},
+            {"finance": {"result": None}},
+            {"finance": {"result": []}},
+            {"finance": {"result": [{}]}},
+            {"finance": {"result": [{"documents": []}]}},
+        ]
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                cal = Calendars(start="2026-09-20", end="2026-09-27")
+                with patch.object(cal._data, "post", return_value=Mock(json=Mock(return_value=payload))):
+                    result = cal.get_splits_calendar()
+                self.assertIsInstance(result, pd.DataFrame)
+                self.assertTrue(result.empty)
+                self.assertNotIn("splits", cal.calendars)
+                self.assertTrue(cal._create_df(payload).empty)
+
+    def test_finance_error_still_raises_yf_exception(self):
+        error_payload = {"finance": {"error": {"code": "Bad Request", "description": "invalid"}}}
+        with patch.object(self.calendars._data, "post", return_value=Mock(json=Mock(return_value=error_payload))):
+            with self.assertRaises(YFException):
+                self.calendars.get_splits_calendar()
 
 
 if __name__ == "__main__":

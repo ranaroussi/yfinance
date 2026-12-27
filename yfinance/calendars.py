@@ -248,11 +248,24 @@ class Calendars:
             json_data = response.json()
         except json.JSONDecodeError:
             self._logger.error(f"{calendar_type}: Failed to retrieve calendar.")
-            json_data = {}
+            return pd.DataFrame()
+
+        finance = json_data.get("finance") if isinstance(json_data, dict) else None
+        if not isinstance(finance, dict):
+            self._logger.error(f"{calendar_type}: Failed to retrieve calendar.")
+            return pd.DataFrame()
 
         # Error returned
-        if json_data.get("finance", {}).get("error", {}):
-            raise YFException(json_data.get("finance", {}).get("error", {}))
+        if finance.get("error"):
+            raise YFException(finance["error"])
+
+        results = finance.get("result")
+        if not isinstance(results, list) or not results or not isinstance(results[0], dict):
+            return pd.DataFrame()
+
+        documents = results[0].get("documents")
+        if not isinstance(documents, list) or not documents or not isinstance(documents[0], dict):
+            return pd.DataFrame()
 
         result = self._cleanup_df(calendar_type, self._create_df(json_data))
         self.calendars[calendar_type] = result
@@ -260,15 +273,25 @@ class Calendars:
         return result
 
     def _create_df(self, json_data: dict) -> pd.DataFrame:
+        finance = json_data.get("finance") if isinstance(json_data, dict) else None
+        results = finance.get("result") if isinstance(finance, dict) else None
+        if not isinstance(results, list) or not results or not isinstance(results[0], dict):
+            return pd.DataFrame()
+
+        documents = results[0].get("documents")
+        if not isinstance(documents, list) or not documents or not isinstance(documents[0], dict):
+            return pd.DataFrame()
+
+        doc = documents[0]
         columns = []
-        for col in json_data["finance"]["result"][0]["documents"][0]["columns"]:
+        for col in doc.get("columns") or []:
             columns.append(col["label"])
 
             if col["label"] == "Event Start Date" and col["type"] == "STRING":
                 # Rename duplicate columns Event Start Date
                 columns[-1] = "Timing"
 
-        rows = json_data["finance"]["result"][0]["documents"][0]["rows"]
+        rows = doc.get("rows") or []
         return pd.DataFrame(rows, columns=columns)
 
     def _cleanup_df(self, calendar_type: str, df: pd.DataFrame) -> pd.DataFrame:
@@ -419,13 +442,16 @@ class Calendars:
             # YF does not like filter most active while offsetting
             query.append(self._get_most_active_operands(market_cap, force=force))
 
-        return self._get_data(
+        df = self._get_data(
             calendar_type="sp_earnings",
             query=query,
             limit=limit,
             offset=offset,
             force=force,
-        ).sort_values('Event Start Date', ascending=False)
+        )
+        if "Event Start Date" in df.columns:
+            return df.sort_values("Event Start Date", ascending=False)
+        return df
 
     @log_indent_decorator
     def get_ipo_info_calendar(
