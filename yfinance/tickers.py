@@ -131,7 +131,7 @@ class Tickers:
         return multi._merge_attr(attr_name, results)
 
     def news(self):
-        return {ticker: [item for item in Ticker(ticker).news] for ticker in self.symbols}
+        return {ticker: [item for item in tkr.news] for ticker, tkr in self.tickers.items()}
 
     def live(self, message_handler=None, verbose=True):
         self._message_handler = message_handler
