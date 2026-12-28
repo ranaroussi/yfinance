@@ -97,6 +97,34 @@ class TestCalendarCache(unittest.TestCase):
         self.assertEqual(screen.call_count, 3)
         self.assertEqual(post.call_count, 3)
 
+    def test_most_active_handles_null_market_cap(self):
+        quotes = {
+            "quotes": [
+                {"symbol": "NULLCAP", "marketCap": None},
+                {"symbol": "NOCAP"},
+                {"symbol": "SMALL", "marketCap": 20_000_000},
+                {"symbol": "BIG", "marketCap": 200_000_000},
+                {"symbol": None, "marketCap": 300_000_000},
+                None,
+            ]
+        }
+        with patch("yfinance.calendars.screen", return_value=quotes), \
+                patch.object(self.calendars._data, "post", return_value=_earnings_response()) as post:
+            self.calendars.get_earnings_calendar(market_cap=100_000_000)
+            self.calendars.get_earnings_calendar(market_cap=None)
+
+        ticker_filters = [
+            [op["operands"][1] for op in call.kwargs["body"]["query"]["operands"][-1]["operands"]]
+            for call in post.call_args_list
+        ]
+        self.assertEqual(ticker_filters, [["BIG"], ["NULLCAP", "NOCAP", "SMALL", "BIG"]])
+
+    def test_most_active_handles_null_quotes(self):
+        with patch("yfinance.calendars.screen", return_value={"quotes": None}):
+            query = self.calendars._get_most_active_operands(100_000_000)
+
+        self.assertEqual(query.to_dict(), {"operator": "OR", "operands": []})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -316,7 +316,7 @@ class Calendars:
             self._logger.error("Failed to retrieve most active stocks.")
             return self._most_active_qy
 
-        raw = json_raw.get("quotes", [{}])
+        raw = json_raw.get("quotes") or []
 
         self._most_active_qy = CalendarQuery("or", [])
         self._most_active_market_cap = _market_cap
@@ -325,7 +325,7 @@ class Calendars:
                 continue
 
             ticker = stock.get("symbol", "")
-            t_market_cap = stock.get("marketCap", 0)
+            t_market_cap = stock.get("marketCap") or 0
             # We filter market_cap here because we want to keep self._most_active_qy consistent
             if ticker and (_market_cap is None or t_market_cap >= _market_cap):
                 self._most_active_qy.append(CalendarQuery("eq", ["ticker", ticker]))
