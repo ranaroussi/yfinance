@@ -2419,3 +2419,114 @@ class TestCorporateActions(unittest.TestCase):
         empty = {"quoteSummary": {"result": [{"corporateActions": {"corporateActions": []}}]}}
         with patch.object(ticker._quote, "_fetch", return_value=empty):
             self.assertTrue(ticker.corporate_actions.empty)
+
+
+class TestQuoteRecommendationsAndUpgradesDowngrades(unittest.TestCase):
+    def tearDown(self):
+        YfConfig.debug.hide_exceptions = True
+
+    def test_recommendations_null_or_malformed_result_raises_yf_data_exception(self):
+        payloads = [
+            {"quoteSummary": {"result": None, "error": {"code": "Not Found", "description": "Quote not found"}}},
+            {"quoteSummary": None},
+            {"quoteSummary": {"result": [None]}},
+            {"quoteSummary": {"result": [{"recommendationTrend": None}]}},
+            {"quoteSummary": {"result": []}},
+            {},
+        ]
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                ticker = yf.Ticker("INVALID")
+                with patch.object(ticker._quote, "_fetch", return_value=payload):
+                    with self.assertRaises(YFDataException):
+                        _ = ticker.recommendations
+
+    def test_recommendations_null_result_reraises_when_hide_exceptions_false(self):
+        YfConfig.debug.hide_exceptions = False
+        payload = {"quoteSummary": {"result": None, "error": {"code": "Not Found"}}}
+        ticker = yf.Ticker("INVALID")
+        with patch.object(ticker._quote, "_fetch", return_value=payload):
+            with self.assertRaises(TypeError):
+                _ = ticker.recommendations
+
+    def test_recommendations_valid_and_none_result(self):
+        ticker = yf.Ticker("AAPL")
+        with patch.object(ticker._quote, "_fetch", return_value=None):
+            df = ticker.recommendations
+        self.assertIsInstance(df, pd.DataFrame)
+        self.assertTrue(df.empty)
+
+        payload = {
+            "quoteSummary": {
+                "result": [{
+                    "recommendationTrend": {
+                        "trend": [
+                            {"period": "0m", "strongBuy": 10, "buy": 20, "hold": 5, "sell": 1, "strongSell": 0}
+                        ]
+                    }
+                }]
+            }
+        }
+        ticker = yf.Ticker("AAPL")
+        with patch.object(ticker._quote, "_fetch", return_value=payload):
+            df = ticker.recommendations
+        self.assertEqual(len(df), 1)
+        self.assertEqual(df.loc[0, "period"], "0m")
+        self.assertEqual(df.loc[0, "strongBuy"], 10)
+
+    def test_upgrades_downgrades_null_or_malformed_result_raises_yf_data_exception(self):
+        payloads = [
+            {"quoteSummary": {"result": None, "error": {"code": "Not Found", "description": "Quote not found"}}},
+            {"quoteSummary": None},
+            {"quoteSummary": {"result": [None]}},
+            {"quoteSummary": {"result": [{"upgradeDowngradeHistory": None}]}},
+            {"quoteSummary": {"result": [{"upgradeDowngradeHistory": {"history": None}}]}},
+            {"quoteSummary": {"result": []}},
+            {},
+        ]
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                ticker = yf.Ticker("INVALID")
+                with patch.object(ticker._quote, "_fetch", return_value=payload):
+                    with self.assertRaises(YFDataException):
+                        _ = ticker.upgrades_downgrades
+
+    def test_upgrades_downgrades_null_result_reraises_when_hide_exceptions_false(self):
+        YfConfig.debug.hide_exceptions = False
+        payload = {"quoteSummary": {"result": None, "error": {"code": "Not Found"}}}
+        ticker = yf.Ticker("INVALID")
+        with patch.object(ticker._quote, "_fetch", return_value=payload):
+            with self.assertRaises(TypeError):
+                _ = ticker.upgrades_downgrades
+
+    def test_upgrades_downgrades_valid_and_none_result(self):
+        ticker = yf.Ticker("AAPL")
+        with patch.object(ticker._quote, "_fetch", return_value=None):
+            df = ticker.upgrades_downgrades
+        self.assertIsInstance(df, pd.DataFrame)
+        self.assertTrue(df.empty)
+
+        payload = {
+            "quoteSummary": {
+                "result": [{
+                    "upgradeDowngradeHistory": {
+                        "history": [
+                            {
+                                "epochGradeDate": 1700000000,
+                                "firm": "Morgan Stanley",
+                                "toGrade": "Overweight",
+                                "fromGrade": "Equal-Weight",
+                                "action": "up",
+                            }
+                        ]
+                    }
+                }]
+            }
+        }
+        ticker = yf.Ticker("AAPL")
+        with patch.object(ticker._quote, "_fetch", return_value=payload):
+            df = ticker.upgrades_downgrades
+        self.assertEqual(len(df), 1)
+        self.assertEqual(df.index.name, "GradeDate")
+        self.assertEqual(df.iloc[0]["Firm"], "Morgan Stanley")
+        self.assertEqual(df.iloc[0]["Action"], "up")

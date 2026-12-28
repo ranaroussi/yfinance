@@ -547,7 +547,7 @@ class Quote:
             else:
                 try:
                     data = result["quoteSummary"]["result"][0]["recommendationTrend"]["trend"]
-                except (KeyError, IndexError):
+                except (KeyError, IndexError, TypeError):
                     if not YfConfig.debug.hide_exceptions:
                         raise
                     raise YFDataException(f"Failed to parse json response from Yahoo Finance: {result}")
@@ -570,7 +570,7 @@ class Quote:
                     df = df.set_index('GradeDate')
                     df.index = pd.to_datetime(df.index, unit='s')
                     self._upgrades_downgrades = df
-                except (KeyError, IndexError):
+                except (KeyError, IndexError, TypeError):
                     if not YfConfig.debug.hide_exceptions:
                         raise
                     raise YFDataException(f"Failed to parse json response from Yahoo Finance: {result}")
