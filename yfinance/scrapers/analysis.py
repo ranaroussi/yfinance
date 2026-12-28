@@ -120,14 +120,14 @@ class Analysis:
         try:
             data = self._fetch(['financialData'])
             data = data['quoteSummary']['result'][0]['financialData']
-        except (TypeError, KeyError):
+        except (TypeError, KeyError, IndexError):
             if not YfConfig.debug.hide_exceptions:
                 raise
             self._analyst_price_targets = {}
             return self._analyst_price_targets
 
         result = {}
-        for key, value in data.items():
+        for key, value in (data or {}).items():
             if key.startswith('target'):
                 new_key = key.replace('target', '').lower().replace('price', '').strip()
                 result[new_key] = value
@@ -152,14 +152,17 @@ class Analysis:
         try:
             module_data = self._fetch([module])['quoteSummary']['result'][0][module]
             data = module_data['history']
-        except (TypeError, KeyError):
+        except (TypeError, KeyError, IndexError):
             if not YfConfig.debug.hide_exceptions:
                 raise
             return pd.DataFrame()
 
+        if not data:
+            return pd.DataFrame()
+
         rows = []
         for item in data:
-            row = {'quarter': item.get('quarter', {}).get('fmt', None)}
+            row = {'quarter': (item.get('quarter') or {}).get('fmt', None)}
             for k, v in item.items():
                 if k == 'quarter':
                     continue
@@ -167,8 +170,6 @@ class Analysis:
                     continue
                 row[k] = v.get('raw', None)
             rows.append(row)
-        if len(data) == 0:
-            return pd.DataFrame()
 
         df = pd.DataFrame(rows)
         if 'quarter' in df.columns:
@@ -190,20 +191,20 @@ class Analysis:
         try:
             trends = self._fetch(['industryTrend', 'sectorTrend', 'indexTrend'])
             trends = trends['quoteSummary']['result'][0]
-        except (TypeError, KeyError):
+        except (TypeError, KeyError, IndexError):
             if not YfConfig.debug.hide_exceptions:
                 raise
             self._growth_estimates = pd.DataFrame()
             return self._growth_estimates
 
         data = []
-        for item in earnings_trend.get('trend', []):
+        for item in earnings_trend.get('trend') or []:
             period = item['period']
-            row = {'period': period, 'stockTrend': item.get('growth', {}).get('raw', None)}
+            row = {'period': period, 'stockTrend': (item.get('growth') or {}).get('raw')}
             data.append(row)
 
-        for trend_name, trend_info in trends.items():
-            if trend_info.get('estimates'):
+        for trend_name, trend_info in (trends or {}).items():
+            if trend_info and trend_info.get('estimates'):
                 for estimate in trend_info['estimates']:
                     period = estimate['period']
                     existing_row = next((row for row in data if row['period'] == period), None)
@@ -243,8 +244,8 @@ class Analysis:
         module = 'earningsTrend' + _EPS_METHODOLOGY_MODULE_SUFFIX[methodology]
         try:
             data = self._fetch([module])
-            self._earnings_trend[methodology] = data['quoteSummary']['result'][0][module]
-        except (TypeError, KeyError):
+            self._earnings_trend[methodology] = data['quoteSummary']['result'][0][module] or {}
+        except (TypeError, KeyError, IndexError):
             if not YfConfig.debug.hide_exceptions:
                 raise
             self._earnings_trend[methodology] = {}
