@@ -199,5 +199,69 @@ class TestSetSessionCacheDetection(unittest.TestCase):
             self.data._set_session(session)
 
 
+class TestCookieStrategyLockHandling(unittest.TestCase):
+    """_set_cookie_strategy must only release _cookie_lock when it acquired it."""
+
+    def setUp(self):
+        SingletonMeta._instances.pop(YfData, None)
+        self.data = YfData()
+        self.data._cookie_strategy = 'csrf'
+        self.data._logged_in = False
+        self.data._session = MagicMock()
+
+    def tearDown(self):
+        SingletonMeta._instances.pop(YfData, None)
+
+    def test_have_lock_true_exception_keeps_lock_held_for_caller(self):
+        self.data._session.cookies.clear.side_effect = ValueError("jar error")
+
+        with self.data._cookie_lock:
+            with self.assertRaisesRegex(ValueError, "jar error"):
+                self.data._set_cookie_strategy('basic', have_lock=True)
+            self.assertTrue(self.data._cookie_lock.locked())
+
+        self.assertFalse(self.data._cookie_lock.locked())
+
+    def test_get_cookie_and_crumb_propagates_original_error(self):
+        self.data._session.cookies.clear.side_effect = ValueError("jar error")
+
+        with patch.object(YfData, "_get_crumb_csrf", return_value=None):
+            with self.assertRaisesRegex(ValueError, "jar error"):
+                self.data._get_cookie_and_crumb(timeout=5)
+
+        self.assertFalse(self.data._cookie_lock.locked())
+
+    def test_have_lock_false_acquires_and_releases_on_success(self):
+        lock_held_during_clear = []
+
+        def record_lock_state():
+            lock_held_during_clear.append(self.data._cookie_lock.locked())
+
+        self.data._session.cookies.clear.side_effect = record_lock_state
+        self.assertFalse(self.data._cookie_lock.locked())
+
+        self.data._set_cookie_strategy('basic', have_lock=False)
+
+        self.assertEqual(lock_held_during_clear, [True])
+        self.assertFalse(self.data._cookie_lock.locked())
+        self.assertEqual(self.data._cookie_strategy, 'basic')
+
+    def test_have_lock_false_releases_lock_on_error(self):
+        lock_held_during_clear = []
+
+        def fail_while_locked():
+            lock_held_during_clear.append(self.data._cookie_lock.locked())
+            raise ValueError("jar error")
+
+        self.data._session.cookies.clear.side_effect = fail_while_locked
+        self.assertFalse(self.data._cookie_lock.locked())
+
+        with self.assertRaisesRegex(ValueError, "jar error"):
+            self.data._set_cookie_strategy('basic', have_lock=False)
+
+        self.assertEqual(lock_held_during_clear, [True])
+        self.assertFalse(self.data._cookie_lock.locked())
+
+
 if __name__ == "__main__":
     unittest.main()

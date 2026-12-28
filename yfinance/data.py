@@ -175,12 +175,9 @@ class YfData(metaclass=SingletonMeta):
                 self._cookie_strategy = 'csrf'
             self._cookie = None
             self._crumb = None
-        except Exception:
-            self._cookie_lock.release()
-            raise
-
-        if not have_lock:
-            self._cookie_lock.release()
+        finally:
+            if not have_lock:
+                self._cookie_lock.release()
 
     @utils.log_indent_decorator
     def _save_cookie_curlCffi(self):
