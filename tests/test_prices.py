@@ -702,6 +702,81 @@ class TestPriceHistoryOffline(unittest.TestCase):
                 PriceHistory(data, ticker, tz).history(start=start)
             self.assertEqual(data.get.call_args.kwargs["params"]["period1"], 0)
 
+    @staticmethod
+    def _mock_price_history(meta_overrides=None, omit_meta_keys=()):
+        base = int(_dt.datetime(2024, 1, 2, 14, 30, tzinfo=_dt.timezone.utc).timestamp())
+        ts = [base + 86400 * i for i in range(3)]
+        meta = {
+            "currency": "USD",
+            "symbol": "TEST",
+            "instrumentType": "EQUITY",
+            "exchangeTimezoneName": "America/New_York",
+            "gmtoffset": -18000,
+            "dataGranularity": "1d",
+            "range": "5d",
+            "validRanges": ["1d", "5d", "1mo", "max"],
+            "priceHint": 2,
+        }
+        if meta_overrides:
+            meta.update(meta_overrides)
+        for key in omit_meta_keys:
+            meta.pop(key, None)
+
+        chart = {"chart": {"result": [{
+            "meta": meta,
+            "timestamp": ts,
+            "indicators": {
+                "quote": [{"open": [100.126] * 3, "high": [101.564] * 3,
+                           "low": [99.114] * 3, "close": [100.556] * 3,
+                           "volume": [1000] * 3}],
+                "adjclose": [{"adjclose": [100.556] * 3}],
+            },
+        }], "error": None}}
+        response = mock.MagicMock(text="")
+        response.json.return_value = chart
+        data = mock.MagicMock()
+        data.get.return_value = response
+        data.cache_get.return_value = response
+        return PriceHistory(data, "TEST", "America/New_York")
+
+    def test_missing_or_null_valid_ranges(self):
+        from yfinance.exceptions import YFInvalidPeriodError
+
+        for case_name, kwargs in (
+            ("omitted", {"omit_meta_keys": ("validRanges",)}),
+            ("null", {"meta_overrides": {"validRanges": None}}),
+        ):
+            with self.subTest(case=case_name, period="5d"):
+                ph = self._mock_price_history(**kwargs)
+                with mock.patch.dict(yf.config.debug.data, {"hide_exceptions": True}):
+                    df = ph.history(period="5d", interval="1d")
+                self.assertEqual(len(df), 3)
+
+            with self.subTest(case=case_name, period="invalid", hide_exceptions=True):
+                ph = self._mock_price_history(**kwargs)
+                with mock.patch.dict(yf.config.debug.data, {"hide_exceptions": True}):
+                    df = ph.history(period="invalid", interval="1d")
+                self.assertTrue(df.empty)
+
+            with self.subTest(case=case_name, period="invalid", hide_exceptions=False):
+                ph = self._mock_price_history(**kwargs)
+                with mock.patch.dict(yf.config.debug.data, {"hide_exceptions": False}):
+                    with self.assertRaises(YFInvalidPeriodError):
+                        ph.history(period="invalid", interval="1d")
+
+    def test_rounding_optional_price_hint(self):
+        for case_name, kwargs, expected_close in (
+            ("omitted", {"omit_meta_keys": ("priceHint",)}, 100.56),
+            ("null", {"meta_overrides": {"priceHint": None}}, 100.56),
+            ("zero", {"meta_overrides": {"priceHint": 0}}, 101.0),
+        ):
+            with self.subTest(case=case_name):
+                ph = self._mock_price_history(**kwargs)
+                with mock.patch.dict(yf.config.debug.data, {"hide_exceptions": True}):
+                    df = ph.history(period="5d", interval="1d", rounding=True)
+                self.assertEqual(len(df), 3)
+                self.assertAlmostEqual(df["Close"].iloc[0], expected_close)
+
 
 if __name__ == '__main__':
     unittest.main()

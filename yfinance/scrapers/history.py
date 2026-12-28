@@ -435,6 +435,7 @@ class PriceHistory:
             _price_data_debug += f' (period={period})'
 
         fail = False
+        valid_ranges = self._history_metadata.get("validRanges") or []
         if data is None or not isinstance(data, dict):
             _exception = YFPricesMissingError(self.ticker, _price_data_debug)
             fail = True
@@ -455,9 +456,9 @@ class PriceHistory:
         elif "chart" not in data or not data["chart"] or data["chart"]["result"] is None or not data["chart"]["result"] or not data["chart"]["result"][0]["indicators"]["quote"][0]:
             _exception = YFPricesMissingError(self.ticker, _price_data_debug)
             fail = True
-        elif period and period not in self._history_metadata['validRanges'] and not utils.is_valid_period_format(period):
+        elif period and period not in valid_ranges and not utils.is_valid_period_format(period):
             # User provided a bad period
-            _exception = YFInvalidPeriodError(self.ticker, period, ", ".join(self._history_metadata['validRanges']))
+            _exception = YFInvalidPeriodError(self.ticker, period, ", ".join(valid_ranges))
             fail = True
 
         if fail:
@@ -488,7 +489,7 @@ class PriceHistory:
         currency = self._history_metadata["currency"]
 
         # Process custom periods
-        if period and period not in self._history_metadata.get("validRanges", []):
+        if period and period not in valid_ranges:
             end = int(_time.time())
             end_dt = pd.Timestamp(end, unit='s').tz_localize("UTC")
             start = _datetime.date.fromtimestamp(end)
@@ -726,8 +727,11 @@ class PriceHistory:
 
         if rounding:
             # Round prices only: split ratios, dividends and capital gains need full precision
+            price_hint = (data["chart"]["result"][0].get("meta") or {}).get("priceHint")
+            if price_hint is None:
+                price_hint = 2
             price_cols = [c for c in _PRICE_COLNAMES_ if c in df.columns]
-            df[price_cols] = np.round(df[price_cols], data["chart"]["result"][0]["meta"]["priceHint"])
+            df[price_cols] = np.round(df[price_cols], price_hint)
         df['Volume'] = df['Volume'].fillna(0).astype(np.int64)
 
         if intraday:
