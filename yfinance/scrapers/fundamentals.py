@@ -46,14 +46,17 @@ class Fundamentals:
             utils.get_yf_logger().error(f"{self._symbol}: failed to fetch earnings: {e}")
             module = {}
 
-        chart = module.get('financialsChart', {})
-        earnings = {'financialCurrency': module.get('financialCurrency', 'USD')}
+        module = module or {}
+        chart = module.get('financialsChart') or {}
+        earnings = {'financialCurrency': module.get('financialCurrency') or 'USD'}
         for freq, index_name in (('yearly', 'Year'), ('quarterly', 'Quarter')):
-            df = pd.DataFrame(chart.get(freq, []))
+            rows = [row for row in (chart.get(freq) or []) if isinstance(row, dict)]
+            df = pd.DataFrame(rows)
             if not df.empty:
-                df = df.set_index('date')
+                if 'date' in df.columns:
+                    df = df.set_index('date')
+                    df.index.name = index_name
                 df.columns = utils.camel2title(df.columns)
-                df.index.name = index_name
             earnings[freq] = df
         return earnings
 
