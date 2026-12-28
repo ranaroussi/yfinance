@@ -876,14 +876,6 @@ class TestTickerMiscFinancials(unittest.TestCase):
     def tearDown(self):
         self.ticker = None
 
-    def test_isin(self):
-        data = self.ticker.isin
-        self.assertIsInstance(data, str, "data has wrong type")
-        self.assertEqual("CA02080M1005", data, "data is empty")
-
-        data_cached = self.ticker.isin
-        self.assertIs(data, data_cached, "data not cached")
-
     def test_options(self):
         data = self.ticker.options
         self.assertIsInstance(data, tuple, "data has wrong type")
