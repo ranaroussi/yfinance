@@ -143,7 +143,13 @@ def screen(query: Union[str, EquityQuery, FundQuery, ETFQuery],
 
     if offset is not None and isinstance(query, str):
         # offset ignored by predefined API so switch to other API
-        post_query = PREDEFINED_SCREENER_QUERIES[query]
+        normalized_query = query.lower()
+        if normalized_query not in PREDEFINED_SCREENER_QUERIES:
+            raise ValueError(
+                f"Unknown predefined screener query '{query}'. "
+                f"Valid predefined queries: {', '.join(PREDEFINED_SCREENER_QUERIES)}"
+            )
+        post_query = PREDEFINED_SCREENER_QUERIES[normalized_query]
         query = post_query['query']
         # use predefined's attributes if user not specified
         if sortField is None:
@@ -180,7 +186,7 @@ def screen(query: Union[str, EquityQuery, FundQuery, ETFQuery],
         try:
             resp.raise_for_status()
         except HTTPError:
-            if query not in PREDEFINED_SCREENER_QUERIES:
+            if query.lower() not in PREDEFINED_SCREENER_QUERIES:
                 print(f"yfinance.screen: '{query}' is probably not a predefined query.")
             raise
         return resp.json()["finance"]["result"][0]
@@ -209,6 +215,7 @@ def screen(query: Union[str, EquityQuery, FundQuery, ETFQuery],
     elif isinstance(post_query['query'], EtfQy):
         post_query['quoteType'] = 'ETF'
     post_query['query'] = post_query['query'].to_dict()
+    post_query = {k: v for k, v in post_query.items() if v is not None}
     data = dumps(post_query, separators=(",", ":"), ensure_ascii=False)
 
     # Fetch
