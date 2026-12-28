@@ -585,8 +585,9 @@ class Quote:
     def _fetch_top_analysts(self) -> pd.DataFrame:
         # Same request as the "Top Analysts" table on the quote's analyst-insights page
         items = []
+        offset = 0
         while True:
-            params = {"symbol": self._symbol, "limit": 100, "offset": len(items),  # Yahoo caps limit at 100
+            params = {"symbol": self._symbol, "limit": 100, "offset": offset,  # Yahoo caps limit at 100
                       "order_by": "fin_score", "desc": "true", "exclude_noncurrent": "true"}
             try:
                 result = self._data.get_raw_json(f"{_QUERY1_URL_}/v2/ratings/", params=params)
@@ -595,9 +596,14 @@ class Quote:
                     raise
                 utils.get_yf_logger().error(str(e) + e.response.text)
                 return pd.DataFrame()
-            page = result.get("items") or []
-            items += page
-            if not page or len(items) >= result.get("total", 0):
+            if not isinstance(result, dict):
+                break
+            page = result.get("items")
+            if not isinstance(page, list) or not page:
+                break
+            offset += len(page)
+            items.extend(i for i in page if isinstance(i, dict))
+            if offset >= (result.get("total") or 0):
                 break
         if not items:
             return pd.DataFrame()

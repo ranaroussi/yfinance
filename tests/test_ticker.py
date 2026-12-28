@@ -1572,6 +1572,59 @@ class TestTickerAnalysts(unittest.TestCase):
         with patch.object(ticker._quote._data, "get_raw_json", return_value={"items": [], "total": 0}):
             self.assertTrue(ticker.top_analysts.empty)
 
+    def test_top_analysts_null_guards(self):
+        def item(firm, score=72.2):
+            return {"analyst": firm, "fin_score": {"raw": score, "fmt": round(score)}, "dir": {"raw": 70.5},
+                    "pt": {"raw": 95.1}, "rating_current": "Outperform", "pt_current": 298.0,
+                    "announcement_date": "2026-10-30"}
+
+        # "total": null should not raise TypeError: '>=' not supported between instances of 'int' and 'NoneType'
+        ticker = yf.Ticker("AMZN", session=self.session)
+        with patch.object(ticker._quote._data, "get_raw_json",
+                          return_value={"items": [item("Wedbush")], "total": None}) as get:
+            data = ticker.top_analysts
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(list(data.index), ["Wedbush"])
+
+        # Missing "total" key stops after first page
+        ticker = yf.Ticker("AMZN", session=self.session)
+        with patch.object(ticker._quote._data, "get_raw_json",
+                          return_value={"items": [item("UBS")]}) as get:
+            data = ticker.top_analysts
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(list(data.index), ["UBS"])
+
+        # Null result or null items page returns empty DataFrame
+        for payload in (None, {"items": None, "total": 5}, {"items": [], "total": None}, {"items": [None], "total": 1}):
+            ticker = yf.Ticker("AMZN", session=self.session)
+            with patch.object(ticker._quote._data, "get_raw_json", return_value=payload):
+                data = ticker.top_analysts
+            self.assertIsInstance(data, pd.DataFrame)
+            self.assertTrue(data.empty)
+
+        # Null elements inside items are skipped and offset advances by raw page length
+        ticker = yf.Ticker("AMZN", session=self.session)
+        with patch.object(ticker._quote._data, "get_raw_json",
+                          return_value={"items": [item("Wedbush"), None], "total": 2}) as get:
+            data = ticker.top_analysts
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(list(data.index), ["Wedbush"])
+
+        # Multi-page responses where a subsequent page has null result or null total keep collected items
+        ticker = yf.Ticker("AMZN", session=self.session)
+        pages = [{"items": [item("Wedbush")], "total": 3}, None]
+        with patch.object(ticker._quote._data, "get_raw_json", side_effect=pages) as get:
+            data = ticker.top_analysts
+        self.assertEqual([c.kwargs["params"]["offset"] for c in get.call_args_list], [0, 1])
+        self.assertEqual(list(data.index), ["Wedbush"])
+
+        ticker = yf.Ticker("AMZN", session=self.session)
+        pages = [{"items": [item("Wedbush")], "total": 3}, {"items": [item("UBS")], "total": None}]
+        with patch.object(ticker._quote._data, "get_raw_json", side_effect=pages) as get:
+            data = ticker.top_analysts
+        self.assertEqual([c.kwargs["params"]["offset"] for c in get.call_args_list], [0, 1])
+        self.assertEqual(list(data.index), ["Wedbush", "UBS"])
+
     def test_analyst_price_targets(self):
         data = self.ticker.analyst_price_targets
         self.assertIsInstance(data, dict, "data has wrong type")
