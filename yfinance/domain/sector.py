@@ -90,7 +90,7 @@ class Sector(Domain):
         Returns:
             Dict[str, str]: A dictionary of ETF symbols and names.
         """
-        return {e.get('symbol'): e.get('name') for e in top_etfs}
+        return {e.get('symbol'): e.get('name') for e in (top_etfs or []) if e is not None}
 
     def _parse_top_mutual_funds(self, top_mutual_funds: Dict) -> Dict[str, str]:
         """
@@ -102,7 +102,7 @@ class Sector(Domain):
         Returns:
             Dict[str, str]: A dictionary of mutual fund symbols and names.
         """
-        return {e.get('symbol'): e.get('name') for e in top_mutual_funds}
+        return {e.get('symbol'): e.get('name') for e in (top_mutual_funds or []) if e is not None}
     
     def _parse_industries(self, industries: Dict) -> _pd.DataFrame:
         """
@@ -118,8 +118,8 @@ class Sector(Domain):
         industries_values = [(i.get('key'),
                               i.get('name'),
                               i.get('symbol'),
-                              i.get('marketWeight',{}).get('raw', None)
-                              ) for i in industries if i.get('name') != 'All Industries']
+                              (i.get('marketWeight') or {}).get('raw', None)
+                              ) for i in (industries or []) if i is not None and i.get('name') != 'All Industries']
         return _pd.DataFrame(industries_values, columns=industries_column).set_index('key')
 
     def _fetch_and_parse(self) -> None:
@@ -140,9 +140,9 @@ class Sector(Domain):
             data = result['data']
             self._parse_and_assign_common(data)
 
-            self._top_etfs = self._parse_top_etfs(data.get('topETFs', {}))
-            self._top_mutual_funds = self._parse_top_mutual_funds(data.get('topMutualFunds', {}))
-            self._industries = self._parse_industries(data.get('industries', {}))
+            self._top_etfs = self._parse_top_etfs(data.get('topETFs') or {})
+            self._top_mutual_funds = self._parse_top_mutual_funds(data.get('topMutualFunds') or {})
+            self._industries = self._parse_industries(data.get('industries') or {})
 
         except Exception as e:
             if not YfConfig.debug.hide_exceptions:

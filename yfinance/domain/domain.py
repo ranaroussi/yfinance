@@ -69,15 +69,17 @@ class Domain(ABC):
         return self._symbol
 
     @property
-    def ticker(self) -> Ticker:
+    def ticker(self) -> Optional[Ticker]:
         """
         Retrieves a Ticker object based on the domain entity's symbol.
 
         Returns:
-            Ticker: A Ticker object associated with the domain entity.
+            Optional[Ticker]: A Ticker object associated with the domain entity, or None if unavailable.
         """
         self._ensure_fetched(self._symbol)
-        return Ticker(self._symbol)
+        if self._symbol is None:
+            return None
+        return Ticker(self._symbol, session=self.session)
 
     @property
     def overview(self) -> Dict:
@@ -135,8 +137,8 @@ class Domain(ABC):
         """
         self._name = data.get('name')
         self._symbol = data.get('symbol')
-        self._overview = self._parse_overview(data.get('overview', {}))
-        self._top_companies = self._parse_top_companies(data.get('topCompanies', {}))
+        self._overview = self._parse_overview(data.get('overview') or {})
+        self._top_companies = self._parse_top_companies(data.get('topCompanies') or {})
         self._research_reports = data.get('researchReports')
 
     def _parse_overview(self, overview) -> Dict:
@@ -149,14 +151,15 @@ class Domain(ABC):
         Returns:
             Dict: A dictionary containing parsed overview information.
         """
+        overview = overview or {}
         return {
             "companies_count": overview.get('companiesCount', None),
-            "market_cap": overview.get('marketCap', {}).get('raw', None),
+            "market_cap": (overview.get('marketCap') or {}).get('raw', None),
             "message_board_id": overview.get('messageBoardId', None),
             "description": overview.get('description', None),
             "industries_count": overview.get('industriesCount', None),
-            "market_weight": overview.get('marketWeight', {}).get('raw', None),
-            "employee_count": overview.get('employeeCount', {}).get('raw', None)
+            "market_weight": (overview.get('marketWeight') or {}).get('raw', None),
+            "employee_count": (overview.get('employeeCount') or {}).get('raw', None)
         }
 
     def _parse_top_companies(self, top_companies) -> Optional[_pd.DataFrame]:
@@ -169,15 +172,18 @@ class Domain(ABC):
         Returns:
             Optional[pandas.DataFrame]: A DataFrame containing top company data, or None if no data is available.
         """
-        top_companies_column = ['symbol', 'name', 'rating', 'market weight']
-        top_companies_values = [(c.get('symbol'), 
-                                c.get('name'), 
-                                c.get('rating'), 
-                                c.get('marketWeight',{}).get('raw',None)) for c in top_companies]
-
-        if not top_companies_values: 
+        if not top_companies:
             return None
-        
+        top_companies_column = ['symbol', 'name', 'rating', 'market weight']
+        top_companies_values = [(c.get('symbol'),
+                                c.get('name'),
+                                c.get('rating'),
+                                (c.get('marketWeight') or {}).get('raw', None))
+                                for c in top_companies if c is not None]
+
+        if not top_companies_values:
+            return None
+
         return _pd.DataFrame(top_companies_values, columns=top_companies_column).set_index('symbol')
 
     @abstractmethod
