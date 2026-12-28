@@ -533,6 +533,26 @@ class TestTickerEarningsDatesParsing(unittest.TestCase):
         self.assertTrue(cache_get.call_args[0][0].endswith("&size=4"))
         self.assertEqual(len(df), 4)
 
+    def test_earnings_dates_returns_none_when_all_dates_missing(self):
+        # A table whose Earnings Date cells are all '-' or blank becomes empty
+        # after dropna() and should return None instead of crashing downstream.
+        for dates in (["-"], ["-", "-"], [""]):
+            with self.subTest(dates=dates):
+                html = self._earnings_page(dates)
+                with patch("yfinance.data.YfData.cache_get", return_value=MagicMock(text=html)), \
+                        self.assertLogs("yfinance", level="ERROR") as logs:
+                    df = yf.Ticker("IBM").get_earnings_dates()
+                self.assertIsNone(df)
+                self.assertTrue(any("No earnings dates found" in msg for msg in logs.output))
+
+    def test_earnings_dates_returns_none_when_table_has_no_rows(self):
+        html = self._earnings_page([])
+        with patch("yfinance.data.YfData.cache_get", return_value=MagicMock(text=html)), \
+                self.assertLogs("yfinance", level="ERROR") as logs:
+            df = yf.Ticker("IBM").get_earnings_dates()
+        self.assertIsNone(df)
+        self.assertTrue(any("No earnings dates found" in msg for msg in logs.output))
+
 class TestTickerNews(unittest.TestCase):
     @staticmethod
     def _story(uuid, typename="Story"):

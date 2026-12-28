@@ -899,6 +899,11 @@ class TickerBase:
             df = df.rename(columns={'Surprise (%)': 'Surprise(%)'})
 
             df = df.dropna(subset="Earnings Date")
+            if df.empty:
+                err_msg = "No earnings dates found, symbol may be delisted"
+                logger = utils.get_yf_logger()
+                logger.error(f'{self.ticker}: {err_msg}')
+                return None
 
             # Parse earnings date
             # - Pandas doesn't like EDT, EST
