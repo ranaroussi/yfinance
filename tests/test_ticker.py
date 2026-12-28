@@ -1823,6 +1823,60 @@ class TestTickerInfo(unittest.TestCase):
             q._fetch_complementary()
         self.assertEqual(q._info["trailingPegRatio"], 1.23)
 
+    def test_complementary_info_null_timeseries_entries(self):
+        # Yahoo timeseries arrays can include null entries (e.g. [point, null]
+        # or [null]) or an explicit null 'reportedValue' ({"reportedValue":
+        # null}), and result itself can contain null. Without filtering dict
+        # points and guarding None reportedValue, _fetch_complementary raises
+        # AttributeError: 'NoneType' object has no attribute 'get'.
+        from yfinance.scrapers.quote import Quote
+
+        degrade_to_none = [
+            # series contains only null entries
+            '{"timeseries": {"error": null, "result": [{"trailingPegRatio": [null]}]}}',
+            '{"timeseries": {"error": null, "result": [{"trailingPegRatio": [null, null]}]}}',
+            # series value is null
+            '{"timeseries": {"error": null, "result": [{"trailingPegRatio": null}]}}',
+            # reportedValue is explicitly null
+            '{"timeseries": {"error": null, "result": [{"trailingPegRatio": [{"reportedValue": null}]}]}}',
+            # raw value is explicitly null
+            '{"timeseries": {"error": null, "result": [{"trailingPegRatio": [{"reportedValue": {"raw": null}}]}]}}',
+            # result contains a null entry
+            '{"timeseries": {"error": null, "result": [null]}}',
+        ]
+        for payload in degrade_to_none:
+            data = MagicMock()
+            data.cache_get.return_value.text = payload
+            q = Quote(data, "TEST")
+            q._info = {}
+            with patch.object(Quote, "_fetch_info", return_value=None):
+                q._fetch_complementary()
+            self.assertIsNone(q._info["trailingPegRatio"],
+                              f"Expected None for payload: {payload}")
+
+        # Trailing null after a valid point falls back to the last non-null point
+        payload = (
+            '{"timeseries": {"error": null, "result": [{"trailingPegRatio": '
+            '[{"reportedValue": {"raw": 1.85}}, null]}]}}'
+        )
+        data = MagicMock()
+        data.cache_get.return_value.text = payload
+        q = Quote(data, "TEST")
+        q._info = {}
+        with patch.object(Quote, "_fetch_info", return_value=None):
+            q._fetch_complementary()
+        self.assertEqual(q._info["trailingPegRatio"], 1.85)
+
+        # Zero raw value is preserved and not coerced to None
+        payload = '{"timeseries": {"error": null, "result": [{"trailingPegRatio": [{"reportedValue": {"raw": 0.0}}]}]}}'
+        data = MagicMock()
+        data.cache_get.return_value.text = payload
+        q = Quote(data, "TEST")
+        q._info = {}
+        with patch.object(Quote, "_fetch_info", return_value=None):
+            q._fetch_complementary()
+        self.assertEqual(q._info["trailingPegRatio"], 0.0)
+
     def test_isin_info(self):
         isin_list = {"ES0137650018": True,
                      "does_not_exist": True,  # Nonexistent but doesn't raise an error

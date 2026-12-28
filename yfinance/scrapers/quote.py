@@ -933,10 +933,11 @@ class Quote:
             if json_result.get("error") is not None:
                 raise YFException("Failed to parse json response from Yahoo Finance: " + str(json_result.get("error")))
             result = json_result.get("result") or []
-            keydict = result[0] if result else {}
+            keydict = result[0] if result and isinstance(result[0], dict) else {}
             for k in keys:
-                if k in keydict and keydict[k]:
-                    self._info[k] = keydict[k][-1].get("reportedValue", {}).get("raw")
+                pts = [p for p in (keydict.get(k) or []) if isinstance(p, dict)]
+                if pts:
+                    self._info[k] = (pts[-1].get("reportedValue") or {}).get("raw")
                 else:
                     self._info[k] = None
 
