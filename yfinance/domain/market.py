@@ -43,6 +43,7 @@ class Market:
         
         self._status = None
         self._summary = None
+        self._parsed = False
 
     def _fetch_json(self, url, params):
         data = self._data.cache_get(url=url, params=params, timeout=self.timeout)
@@ -58,7 +59,7 @@ class Market:
         
     def _parse_data(self):
         # Fetch both to ensure they are at the same time
-        if (self._status is not None) and (self._summary is not None):
+        if self._parsed:
             return
         
         self._logger.debug(f"{self.market}: Parsing market data")
@@ -115,6 +116,7 @@ class Market:
             self._logger.error(f"{self.market}: Failed to parse market status")
             self._logger.debug(f"{type(e)}: {e}")
         if self._status is None:
+            self._parsed = True
             return
         try:
             # Yahoo returns ISO timestamps with a 'Z' suffix, which
@@ -137,6 +139,8 @@ class Market:
                 raise
             self._logger.error(f"{self.market}: Failed to update market status")
             self._logger.debug(f"{type(e)}: {e}")
+
+        self._parsed = True
 
 
 

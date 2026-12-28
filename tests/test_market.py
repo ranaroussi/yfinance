@@ -102,5 +102,103 @@ class TestMarketStatusParsing(unittest.TestCase):
         self.assertEqual(str(status["tz"]), "EST")
 
 
+class TestMarketFetchCaching(unittest.TestCase):
+    """Offline tests ensuring Market._parse_data() fetches endpoints once."""
+
+    @staticmethod
+    def _make_summary_payload():
+        return {
+            "marketSummaryResponse": {
+                "result": [
+                    {"exchange": "LSE", "shortName": "FTSE 100"},
+                ],
+                "error": None,
+            }
+        }
+
+    @staticmethod
+    def _make_status_payload():
+        return {
+            "finance": {
+                "marketTimes": [{
+                    "marketTime": [{
+                        "id": "us",
+                        "short": "US",
+                        "time": ["2026-11-09T15:00:00Z", "regular"],
+                        "open": "2026-11-09T14:30:00Z",
+                        "close": "2026-11-09T21:00:00Z",
+                        "timezone": [{
+                            "short": "EST",
+                            "long": "Eastern Standard Time",
+                            "gmtoffset": "-18000",
+                            "dst": "false",
+                        }],
+                    }]
+                }]
+            }
+        }
+
+    def test_non_us_market_fetches_once(self):
+        m = yf.Market("GB")
+
+        def fake_fetch(url, params):
+            if "marketSummary" in url:
+                return self._make_summary_payload()
+            return self._make_status_payload()
+
+        with patch.object(m, "_fetch_json", side_effect=fake_fetch) as mock_fetch:
+            first_summary = m.summary
+            first_status = m.status
+            second_summary = m.summary
+            second_status = m.status
+
+        self.assertEqual(mock_fetch.call_count, 2)
+        self.assertIsNone(first_status)
+        self.assertIsNone(second_status)
+        self.assertIn("LSE", first_summary)
+        self.assertIs(first_summary, second_summary)
+
+    def test_us_market_fetches_once(self):
+        m = yf.Market("US")
+
+        def fake_fetch(url, params):
+            if "marketSummary" in url:
+                return self._make_summary_payload()
+            return self._make_status_payload()
+
+        with patch.object(m, "_fetch_json", side_effect=fake_fetch) as mock_fetch:
+            first_status = m.status
+            first_summary = m.summary
+            second_status = m.status
+            second_summary = m.summary
+
+        self.assertEqual(mock_fetch.call_count, 2)
+        self.assertIsNotNone(first_status)
+        self.assertIs(first_status, second_status)
+        self.assertIs(first_summary, second_summary)
+
+    def test_failed_fetch_does_not_mark_parsed(self):
+        m = yf.Market("GB")
+        attempts = {"count": 0}
+
+        def fake_fetch(url, params):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise yf.exceptions.YFDataException("temporary failure")
+            if "marketSummary" in url:
+                return self._make_summary_payload()
+            return self._make_status_payload()
+
+        with patch.object(m, "_fetch_json", side_effect=fake_fetch) as mock_fetch:
+            with self.assertRaises(yf.exceptions.YFDataException):
+                _ = m.summary
+            summary = m.summary
+            status = m.status
+
+        self.assertEqual(mock_fetch.call_count, 3)
+        self.assertIn("LSE", summary)
+        self.assertIsNone(status)
+
+
 if __name__ == "__main__":
     unittest.main()
