@@ -51,15 +51,16 @@ class Ticker(TickerBase):
             url = f"{_BASE_URL_}/v7/finance/options/{self.ticker}?date={date}"
 
         r = self._data.get(url=url).json()
-        if len(r.get('optionChain', {}).get('result', [])) > 0:
-            for exp in r['optionChain']['result'][0]['expirationDates']:
+        results = (r.get('optionChain') or {}).get('result') or []
+        if results:
+            for exp in results[0]['expirationDates']:
                 self._expirations[_pd.Timestamp(exp, unit='s').strftime('%Y-%m-%d')] = exp
 
-            self._underlying = r['optionChain']['result'][0].get('quote', {})
+            self._underlying = results[0].get('quote', {})
 
-            opt = r['optionChain']['result'][0].get('options', [])
+            opt = results[0].get('options', [])
 
-            return dict(**opt[0],underlying=self._underlying) if len(opt) > 0 else {}
+            return dict(**opt[0], underlying=self._underlying) if len(opt) > 0 else {}
         return {}
 
     def _options2df(self, opt: List[Dict[str, Any]], tz: Union[str, Any, None] = None) -> _pd.DataFrame:

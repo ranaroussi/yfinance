@@ -776,6 +776,58 @@ class TestTickerOptions(unittest.TestCase):
             self.assertIsNone(calls[1])
             self.assertIsNone(calls[2])
 
+    def test_download_options_handles_null_result(self):
+        payload = {
+            "optionChain": {
+                "result": None,
+                "error": {"code": "Not Found", "description": "No data found"},
+            }
+        }
+        response = MagicMock()
+        response.json.return_value = payload
+
+        ticker = yf.Ticker("INVALID")
+        with patch.object(ticker._data, "get", return_value=response):
+            self.assertEqual(ticker._download_options(), {})
+            self.assertEqual(ticker.options, ())
+            chain = ticker.option_chain()
+            self.assertIsNone(chain.calls)
+            self.assertIsNone(chain.puts)
+            self.assertIsNone(chain.underlying)
+
+    def test_download_options_handles_null_or_missing_option_chain(self):
+        for payload in ({"optionChain": None}, {}, {"optionChain": {"result": []}}):
+            response = MagicMock()
+            response.json.return_value = payload
+
+            ticker = yf.Ticker("INVALID")
+            with patch.object(ticker._data, "get", return_value=response):
+                self.assertEqual(ticker._download_options(), {})
+                self.assertEqual(ticker._expirations, {})
+
+    def test_download_options_valid_result(self):
+        ts = 1794556800
+        payload = {
+            "optionChain": {
+                "result": [
+                    {
+                        "expirationDates": [ts],
+                        "quote": {"regularMarketPrice": 220.0},
+                        "options": [{"calls": [], "puts": []}],
+                    }
+                ],
+                "error": None,
+            }
+        }
+        response = MagicMock()
+        response.json.return_value = payload
+
+        ticker = yf.Ticker("AAPL")
+        with patch.object(ticker._data, "get", return_value=response):
+            result = ticker._download_options()
+            self.assertEqual(result, {"calls": [], "puts": [], "underlying": {"regularMarketPrice": 220.0}})
+            self.assertEqual(ticker.options, ("2026-11-13",))
+
 
 class TestTickerHolders(unittest.TestCase):
     session = None
