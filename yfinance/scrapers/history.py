@@ -3691,11 +3691,11 @@ class PriceHistory:
         df_workings = detection.workings.copy()
         correct_columns_individually = f_up.ndim == 2
         price_data_cols = ['Open', 'High', 'Low', 'Close']
-        debug_cols = ['Close']
 
         # Possible that extreme events caused the price spikes/dumps.
         # So for each signal, calculate local stdev for a custom threshold.
-        for idx in np.where(f)[0]:
+        signal_indices = np.flatnonzero(f.any(axis=1)) if correct_columns_individually else np.flatnonzero(f)
+        for idx in signal_indices:
             dt = df.index[idx]
             idx_end = min(len(df)-1, idx+2)
             if interval.endswith('d'):
@@ -3711,6 +3711,8 @@ class PriceHistory:
             else:
                 cols = ['n/a']
             for c in cols:
+                if c != 'n/a' and not df_workings[c+'_f'].iloc[idx]:
+                    continue
                 if c == 'n/a':
                     clean_changes = changes_local['1D %'][~changes_local['f']].to_numpy()
                 else:
@@ -3729,14 +3731,14 @@ class PriceHistory:
                     big_change = df_workings[c+' 1D %'].iloc[idx]
                 else:
                     big_change = df_workings['1D %'].iloc[idx]
-                    if big_change < threshold and big_change > 1.0/threshold:
-                        # This price change is actually similar to local price volatility. False positive
-                        if correct_columns_individually:
-                            logger.debug(f"Unusual '{c}' price action @ {dt.date()} is actually similar to local price volatility, so ignoring (StdDev % mean = {sd_pct*100:.1f}%)")
-                            df_workings.loc[dt, c+'_f'] = False
-                        else:
-                            logger.debug(f"Unusual price action @ {dt.date()} is actually similar to local price volatility, so ignoring (StdDev % mean = {sd_pct*100:.1f}%)")
-                            df_workings.loc[dt, 'f'] = False
+                if big_change < threshold and big_change > 1.0/threshold:
+                    # This price change is actually similar to local price volatility. False positive
+                    if correct_columns_individually:
+                        logger.debug(f"Unusual '{c}' price action @ {dt.date()} is actually similar to local price volatility, so ignoring (StdDev % mean = {sd_pct*100:.1f}%)")
+                        df_workings.loc[dt, c+'_f'] = False
+                    else:
+                        logger.debug(f"Unusual price action @ {dt.date()} is actually similar to local price volatility, so ignoring (StdDev % mean = {sd_pct*100:.1f}%)")
+                        df_workings.loc[dt, 'f'] = False
 
         if not correct_columns_individually:
             f_down = f_down & df_workings['f'].to_numpy()
@@ -3744,9 +3746,8 @@ class PriceHistory:
         else:
             for j in range(len(price_data_cols)):
                 c = price_data_cols[j]
-                if c in debug_cols:
-                    f_down[:, j] = f_down[:, j] & df_workings[c+'_f']
-                    f_up[:, j] = f_up[:, j] & df_workings[c+'_f']
+                f_down[:, j] = f_down[:, j] & df_workings[c+'_f'].to_numpy()
+                f_up[:, j] = f_up[:, j] & df_workings[c+'_f'].to_numpy()
         f = f_down | f_up
 
         if not f.any():

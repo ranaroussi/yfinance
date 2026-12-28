@@ -1,6 +1,6 @@
 from tests.context import yfinance as yf
 from tests.context import session_gbl
-from yfinance.scrapers.history import PriceHistory
+from yfinance.scrapers.history import PriceHistory, _PriceShiftDetection
 from yfinance.utils import _dts_in_same_interval
 
 import unittest
@@ -1051,6 +1051,192 @@ class TestRepairMultidayResample(unittest.TestCase):
                 self.assertNotIn("Dividends", df.columns)
                 self.assertNotIn("Stock Splits", df.columns)
                 self._check_resampled(df, interval, days, close)
+
+
+class TestFilterPriceShiftsLocalStdev(unittest.TestCase):
+    # Offline unit tests for _filter_price_shifts_that_match_local_stdev.
+    OHLC = ['Open', 'High', 'Low', 'Close']
+
+    def setUp(self):
+        self.history = PriceHistory(None, 'TEST', 'UTC', session=object())
+        self.history._history_metadata = {}
+
+    def _base_frame(self, n=30):
+        index = _pd.date_range('2024-01-01', periods=n, tz='UTC')[::-1]
+        return _pd.DataFrame({
+            'Open': 10.0, 'High': 10.0, 'Low': 10.0, 'Close': 10.0,
+            'Adj Close': 10.0, 'Volume': 1000, 'Dividends': 0.0,
+            'Stock Splits': 0.0,
+        }, index=index)
+
+    def _individual_detection(self, df, shifts):
+        """Build a 2D _PriceShiftDetection from per-column shift specs.
+
+        shifts maps column name -> (idx, ratio, direction, volatile_local).
+        """
+        n = len(df)
+        f_up = _np.zeros((n, 4), dtype=bool)
+        f_down = _np.zeros((n, 4), dtype=bool)
+        workings = df[['Close']].copy()
+
+        for j, c in enumerate(self.OHLC):
+            changes = _np.ones(n, dtype=float)
+            if c in shifts:
+                idx, ratio, direction, volatile_local = shifts[c]
+                if volatile_local:
+                    for k in range(max(0, idx - 10), idx):
+                        changes[k] = 0.7 if k % 2 == 0 else 1.4
+                changes[idx] = ratio
+                if direction == 'up':
+                    f_up[idx, j] = True
+                else:
+                    f_down[idx, j] = True
+            workings[c + ' 1D %'] = changes
+            workings[c + '_down'] = f_down[:, j]
+            workings[c + '_up'] = f_up[:, j]
+            workings[c + '_f'] = f_up[:, j] | f_down[:, j]
+
+        return _PriceShiftDetection(f_up, f_down, workings)
+
+    def test_individual_columns_filtered_when_matching_local_stdev(self):
+        df = self._base_frame()
+        # Local alternating 0.7 / 1.4 gives sd_pct ~ 0.33, so with change=3.0
+        # threshold ~ 2.83 (reciprocal ~ 0.35). Moves of 2.1 or 0.48 match
+        # local volatility and must be cleared for every OHLC column.
+        for direction, ratio in [('up', 2.1), ('down', 0.48)]:
+            with self.subTest(direction=direction):
+                shifts = {c: (20, ratio, direction, True) for c in self.OHLC}
+                detection = self._individual_detection(df, shifts)
+                up_before = detection.up.copy()
+                down_before = detection.down.copy()
+
+                filtered = self.history._filter_price_shifts_that_match_local_stdev(
+                    df, '1d', 3.0, detection)
+
+                self.assertIsNone(filtered)
+                # Input detection must not be mutated.
+                _np.testing.assert_array_equal(detection.up, up_before)
+                _np.testing.assert_array_equal(detection.down, down_before)
+
+    def test_individual_columns_mask_updates_all_ohlc_columns(self):
+        df = self._base_frame()
+        # Open (up) and Low (down) match local volatility -> cleared.
+        # High (up) and Close (down) far exceed local volatility -> kept.
+        detection = self._individual_detection(df, {
+            'Open': (20, 2.1, 'up', True),
+            'High': (20, 5.0, 'up', False),
+            'Low': (20, 0.48, 'down', True),
+            'Close': (20, 0.2, 'down', False),
+        })
+
+        filtered = self.history._filter_price_shifts_that_match_local_stdev(
+            df, '1d', 3.0, detection)
+
+        self.assertIsNotNone(filtered)
+        expected_up = _np.zeros((len(df), 4), dtype=bool)
+        expected_down = _np.zeros((len(df), 4), dtype=bool)
+        expected_up[20, 1] = True    # High
+        expected_down[20, 3] = True  # Close
+        _np.testing.assert_array_equal(filtered.up, expected_up)
+        _np.testing.assert_array_equal(filtered.down, expected_down)
+        self.assertFalse(filtered.workings['Open_f'].iloc[20])
+        self.assertTrue(filtered.workings['High_f'].iloc[20])
+        self.assertFalse(filtered.workings['Low_f'].iloc[20])
+        self.assertTrue(filtered.workings['Close_f'].iloc[20])
+
+    def test_individual_columns_filters_close_while_preserving_other_columns(self):
+        df = self._base_frame()
+        # Close matches local volatility -> cleared; Open & High are genuine -> kept.
+        detection = self._individual_detection(df, {
+            'Open': (20, 5.0, 'up', False),
+            'High': (20, 5.0, 'up', False),
+            'Close': (20, 2.1, 'up', True),
+        })
+
+        filtered = self.history._filter_price_shifts_that_match_local_stdev(
+            df, '1d', 3.0, detection)
+
+        self.assertIsNotNone(filtered)
+        expected_up = _np.zeros((len(df), 4), dtype=bool)
+        expected_up[20, 0] = True  # Open
+        expected_up[20, 1] = True  # High
+        _np.testing.assert_array_equal(filtered.up, expected_up)
+        self.assertFalse(filtered.down.any())
+        self.assertFalse(filtered.workings['Close_f'].iloc[20])
+
+    def test_non_individual_mode_filters_false_positive_and_keeps_genuine(self):
+        df = self._base_frame(n=45)
+        f_up = _np.zeros(len(df), dtype=bool)
+        f_down = _np.zeros(len(df), dtype=bool)
+        changes = _np.ones(len(df), dtype=float)
+        # Row 15: volatile local window, 2.1x move -> false positive, cleared.
+        for k in range(5, 15):
+            changes[k] = 0.7 if k % 2 == 0 else 1.4
+        changes[15] = 2.1
+        f_up[15] = True
+        # Row 35: calm local window, 4.0x move -> genuine, preserved.
+        changes[35] = 4.0
+        f_up[35] = True
+
+        workings = df[['Close']].copy()
+        workings['1D %'] = changes
+        workings['down'] = f_down
+        workings['up'] = f_up
+        workings['f'] = f_up | f_down
+        detection = _PriceShiftDetection(f_up, f_down, workings)
+
+        filtered = self.history._filter_price_shifts_that_match_local_stdev(
+            df, '1d', 3.0, detection)
+
+        self.assertIsNotNone(filtered)
+        _np.testing.assert_array_equal(_np.flatnonzero(filtered.up), [35])
+        self.assertFalse(filtered.down.any())
+        self.assertFalse(filtered.workings['f'].iloc[15])
+        self.assertTrue(filtered.workings['f'].iloc[35])
+
+    def test_fix_prices_sudden_change_individual_columns_ignores_local_volatility(self):
+        # End-to-end offline check: calm global history with a local volatile
+        # burst and an intra-row OHLC spread that activates per-column mode.
+        # The 2.6x shift in Open/High/Low exceeds the global threshold (~2.2)
+        # but lies below the local-stdev threshold, so prices must not be altered.
+        n = 80
+        index = _pd.date_range('2024-01-01', periods=n, tz='UTC')
+        df = _pd.DataFrame({
+            'Open': 10.0, 'High': 10.0, 'Low': 10.0, 'Close': 10.0,
+            'Adj Close': 10.0, 'Volume': 1000, 'Dividends': 0.0,
+            'Stock Splits': 0.0,
+        }, index=index)
+        # In descending order inside _fix_prices_sudden_change, rows at higher
+        # chronological indices precede the shift in the local lookback window.
+        # Keep row 51 at 10.0 so the step to row 50 is 2.6x, and add local
+        # volatility in rows 52..60 (alternating 14.0 / 7.0 -> 2.0x / 0.5x moves).
+        for k in range(52, 61):
+            factor = 1.4 if k % 2 == 0 else 0.7
+            for c in ['Open', 'High', 'Low', 'Close', 'Adj Close']:
+                df.iloc[k, df.columns.get_loc(c)] = 10.0 * factor
+        # Introduce a 2.6x jump on Open/High/Low across rows 0..50 while Close
+        # stays at 10.0 on row 50 -> max/min = 2.6 -> (2.6 - 1) > 0.5 * 3.0,
+        # activating correct_columns_individually=True.
+        df.iloc[:51, df.columns.get_loc('Open')] = 26.0
+        df.iloc[:51, df.columns.get_loc('High')] = 26.0
+        df.iloc[:51, df.columns.get_loc('Low')] = 26.0
+        original = df.copy(deep=True)
+
+        with mock.patch.object(
+            self.history, '_detect_price_shifts',
+            wraps=self.history._detect_price_shifts,
+        ) as detect_spy, mock.patch.object(
+            self.history, '_filter_price_shifts_that_match_local_stdev',
+            wraps=self.history._filter_price_shifts_that_match_local_stdev,
+        ) as filter_spy:
+            repaired = self.history._fix_prices_sudden_change(
+                df.copy(), '1d', 'UTC', change=3.0, unit_switch=True)
+
+        detect_spy.assert_called_once()
+        self.assertTrue(detect_spy.call_args.kwargs['correct_columns_individually'])
+        filter_spy.assert_called_once()
+        for c in ['Open', 'High', 'Low', 'Close', 'Adj Close']:
+            _np.testing.assert_allclose(repaired[c], original[c])
 
 
 if __name__ == '__main__':
