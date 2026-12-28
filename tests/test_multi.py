@@ -232,5 +232,72 @@ class TestTickersAttributes(unittest.TestCase):
             multi._attr_impl(multi._AttrCtx(), {}, 'history')
 
 
+class TestReindexDfs(unittest.TestCase):
+    def test_none_entry_with_valid_df_ignore_tz_true(self):
+        idx = pd.DatetimeIndex(['2024-01-02', '2024-01-03'], tz='America/New_York', name='Date')
+        aapl = pd.DataFrame({'Open': [185.0, 186.0], 'Close': [185.5, 186.5]}, index=idx)
+
+        result = multi.reindex_dfs({'AAPL': aapl, 'BAD': None}, ignore_tz=True)
+
+        expected_idx = idx.tz_localize(None)
+        self.assertIsNotNone(result['BAD'])
+        self.assertTrue(result['AAPL'].index.equals(expected_idx))
+        self.assertTrue(result['BAD'].index.equals(expected_idx))
+        self.assertEqual(result['BAD'].index.name, 'Date')
+        self.assertTrue(result['BAD'].isna().all().all())
+        self.assertEqual(result['AAPL']['Close'].tolist(), [185.5, 186.5])
+
+    def test_none_entry_with_valid_df_ignore_tz_false_preserves_index_name_and_tz(self):
+        idx_ny = pd.DatetimeIndex(
+            ['2024-01-02 09:30', '2024-01-02 09:35'],
+            tz='America/New_York',
+            name='Datetime',
+        )
+        aapl = pd.DataFrame({'Close': [185.5, 186.5]}, index=idx_ny)
+
+        result = multi.reindex_dfs({'AAPL': aapl, 'BAD': None}, ignore_tz=False)
+
+        self.assertIsNotNone(result['BAD'])
+        self.assertTrue(result['BAD'].index.equals(idx_ny))
+        self.assertEqual(str(result['BAD'].index.tz), 'America/New_York')
+        self.assertEqual(result['BAD'].index.name, 'Datetime')
+        self.assertEqual(result['AAPL'].index.name, 'Datetime')
+        self.assertTrue(result['BAD'].isna().all().all())
+
+    def test_all_none_entries_return_empty_dfs(self):
+        for ignore_tz in (True, False):
+            result = multi.reindex_dfs({'BAD1': None, 'BAD2': None}, ignore_tz=ignore_tz)
+            for key in ('BAD1', 'BAD2'):
+                self.assertIsInstance(result[key], pd.DataFrame)
+                self.assertTrue(result[key].empty)
+                self.assertIsInstance(result[key].index, pd.DatetimeIndex)
+
+    def test_download_handles_none_entry_in_ctx_dfs(self):
+        idx = pd.DatetimeIndex(['2024-01-02', '2024-01-03'], tz='America/New_York', name='Date')
+        aapl = pd.DataFrame({'Open': [185.0, 186.0], 'Close': [185.5, 186.5]}, index=idx)
+
+        def mock_download_one(ctx, ticker, *args, **kwargs):
+            sym = ticker.upper()
+            df = aapl.copy() if sym == 'AAPL' else None
+            with ctx.lock:
+                ctx.dfs[sym] = df
+            return df
+
+        with patch('yfinance.multi._download_one', side_effect=mock_download_one), \
+             patch('yfinance.multi.YfData'):
+            mixed = yf.download(['AAPL', 'BAD'], threads=False, progress=False)
+            all_none = yf.download(['BAD'], threads=False, progress=False)
+            single_flat = yf.download(
+                ['BAD'], threads=False, progress=False, multi_level_index=False,
+            )
+
+        self.assertEqual(mixed['Close']['AAPL'].tolist(), [185.5, 186.5])
+        self.assertTrue(mixed['Close']['BAD'].isna().all())
+        self.assertTrue(all_none.empty)
+        self.assertIn('BAD', all_none.columns.get_level_values('Ticker'))
+        self.assertTrue(single_flat.empty)
+        self.assertIn('Close', single_flat.columns)
+
+
 if __name__ == '__main__':
     unittest.main()

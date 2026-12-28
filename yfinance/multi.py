@@ -355,6 +355,8 @@ def reindex_dfs(dfs, ignore_tz):
     if idx is None:
         idx = _pd.DatetimeIndex([])
     for key, df in dfs.items():
+        if df is None:
+            df = utils.empty_df()
         dfs[key] = df.reindex(idx)
 
     return dfs
