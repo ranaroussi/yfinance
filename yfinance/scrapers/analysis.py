@@ -54,15 +54,20 @@ class Analysis:
 
         data = []
         currency = None
-        for item in earnings_trend.get('trend', [])[:4]:
+        for item in ((earnings_trend or {}).get('trend') or [])[:4]:
+            if not isinstance(item, dict) or 'period' not in item:
+                continue
             row = {'period': item['period']}
-            for k, v in item[key].items():
+            section = item.get(key)
+            if not isinstance(section, dict):
+                section = {}
+            for k, v in section.items():
                 if not isinstance(v, dict) or len(v) == 0:
                     continue
-                row[k] = v['raw']
+                row[k] = v.get('raw')
             data.append(row)
             if currency is None and currency_key is not None:
-                currency = item[key].get(currency_key)
+                currency = section.get(currency_key)
         if len(data) == 0:
             return pd.DataFrame()
         df = pd.DataFrame(data).set_index('period')
