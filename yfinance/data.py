@@ -208,12 +208,25 @@ class YfData(metaclass=SingletonMeta):
         if self._session is None:
             return False
         cookie_dict = cache.get_cookie_cache().lookup('curlCffi')
-        if cookie_dict is None or len(cookie_dict) == 0:
+        if not isinstance(cookie_dict, dict) or not cookie_dict:
             return False
-        cookies = cookie_dict['cookie']
-        domain = list(cookies.keys())[0]
-        cookie = cookies[domain]['/']['A3']
+        cookies = cookie_dict.get('cookie')
+        if not isinstance(cookies, dict) or not cookies:
+            return False
+        domain = next(iter(cookies))
+        domain_cookies = cookies.get(domain)
+        if not isinstance(domain_cookies, dict):
+            return False
+        path_cookies = domain_cookies.get('/')
+        if not isinstance(path_cookies, dict):
+            return False
+        cookie = path_cookies.get('A3')
+        if cookie is None:
+            return False
         expiry_ts = cookie.expires
+        if expiry_ts is None:
+            utils.get_yf_logger().debug('cached cookie has no expiry')
+            return False
         if expiry_ts > 1e11:
             # convert ms to s
             expiry_ts //= 1e3

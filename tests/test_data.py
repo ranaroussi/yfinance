@@ -1,9 +1,11 @@
 """Tests for yfinance.data internal helpers."""
+import time
 import unittest
 from functools import lru_cache
+from http.cookiejar import Cookie
 from unittest.mock import MagicMock, patch
 
-from yfinance._http import new_session
+from yfinance._http import cookie_jar, new_session
 from yfinance.data import SingletonMeta, YfData, _normalize_proxy, lru_cache_freezeargs
 from yfinance.exceptions import YFDataException
 from yfinance.utils import frozendict
@@ -197,6 +199,83 @@ class TestSetSessionCacheDetection(unittest.TestCase):
         session.cache = object()
         with self.assertRaises(YFDataException):
             self.data._set_session(session)
+
+
+class TestLoadCookieCurlCffi(unittest.TestCase):
+    """_load_cookie_curlCffi() handles session cookies and incomplete cache dicts."""
+
+    def setUp(self):
+        SingletonMeta._instances.pop(YfData, None)
+        self.data = YfData()
+        self.data._cookie = None
+        cookie_jar(self.data._session)._cookies.clear()
+
+    def tearDown(self):
+        SingletonMeta._instances.pop(YfData, None)
+
+    @staticmethod
+    def _make_cookie(name='A3', value='abc', expires=None, discard=False):
+        return Cookie(
+            version=0, name=name, value=value, port=None, port_specified=False,
+            domain='.yahoo.com', domain_specified=True, domain_initial_dot=True,
+            path='/', path_specified=True, secure=True, expires=expires,
+            discard=discard, comment=None, comment_url=None, rest={}, rfc2109=False,
+        )
+
+    def test_session_cookie_without_expires_returns_false(self):
+        cookie = self._make_cookie(expires=None, discard=True)
+        payload = {'cookie': {'.yahoo.com': {'/': {'A3': cookie}}}}
+        with patch('yfinance.data.cache.get_cookie_cache') as mock_cache:
+            mock_cache.return_value.lookup.return_value = payload
+            self.assertFalse(self.data._load_cookie_curlCffi())
+        self.assertIsNone(self.data._cookie)
+        self.assertEqual(cookie_jar(self.data._session)._cookies, {})
+
+    def test_incomplete_cache_dicts_return_false(self):
+        other_cookie = self._make_cookie(name='B', expires=int(time.time()) + 3600)
+        payloads = [
+            None,
+            {},
+            {'age': 0},
+            {'cookie': None},
+            {'cookie': {}},
+            {'cookie': {'.yahoo.com': None}},
+            {'cookie': {'.yahoo.com': {}}},
+            {'cookie': {'.yahoo.com': {'/': None}}},
+            {'cookie': {'.yahoo.com': {'/': {}}}},
+            {'cookie': {'.yahoo.com': {'/': {'B': other_cookie}}}},
+        ]
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                with patch('yfinance.data.cache.get_cookie_cache') as mock_cache:
+                    mock_cache.return_value.lookup.return_value = payload
+                    self.assertFalse(self.data._load_cookie_curlCffi())
+                self.assertIsNone(self.data._cookie)
+
+    def test_valid_future_cookie_loads_and_returns_true(self):
+        cookie = self._make_cookie(expires=int(time.time()) + 3600)
+        payload = {'cookie': {'.yahoo.com': {'/': {'A3': cookie}}}}
+        with patch('yfinance.data.cache.get_cookie_cache') as mock_cache:
+            mock_cache.return_value.lookup.return_value = payload
+            self.assertTrue(self.data._load_cookie_curlCffi())
+        self.assertIs(self.data._cookie, cookie)
+        self.assertIn('.yahoo.com', cookie_jar(self.data._session)._cookies)
+
+    def test_valid_millisecond_expiry_cookie_loads_and_returns_true(self):
+        cookie = self._make_cookie(expires=(int(time.time()) + 3600) * 1000)
+        payload = {'cookie': {'.yahoo.com': {'/': {'A3': cookie}}}}
+        with patch('yfinance.data.cache.get_cookie_cache') as mock_cache:
+            mock_cache.return_value.lookup.return_value = payload
+            self.assertTrue(self.data._load_cookie_curlCffi())
+        self.assertIs(self.data._cookie, cookie)
+
+    def test_expired_cookie_returns_false(self):
+        cookie = self._make_cookie(expires=int(time.time()) - 3600)
+        payload = {'cookie': {'.yahoo.com': {'/': {'A3': cookie}}}}
+        with patch('yfinance.data.cache.get_cookie_cache') as mock_cache:
+            mock_cache.return_value.lookup.return_value = payload
+            self.assertFalse(self.data._load_cookie_curlCffi())
+        self.assertIsNone(self.data._cookie)
 
 
 if __name__ == "__main__":
