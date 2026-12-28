@@ -1053,5 +1053,126 @@ class TestRepairMultidayResample(unittest.TestCase):
                 self._check_resampled(df, interval, days, close)
 
 
+class TestRepairCapitalGains(unittest.TestCase):
+    # Offline regression tests for PriceHistory._repair_capital_gains().
+    tz = "America/New_York"
+
+    def _make_df(self, dividends, capital_gains, close=None, adj_close=None):
+        n = len(dividends)
+        idx = _pd.date_range("2025-12-01", periods=n, freq="B", tz=self.tz, name="Date")
+        if close is None:
+            close = [10.0] * n
+        if adj_close is None:
+            adj_close = list(close)
+        return _pd.DataFrame({
+            "Open": close,
+            "High": close,
+            "Low": close,
+            "Close": close,
+            "Adj Close": adj_close,
+            "Volume": [100] * n,
+            "Dividends": dividends,
+            "Capital Gains": capital_gains,
+        }, index=idx)
+
+    def test_capital_gains_only_distribution_no_zero_division(self):
+        # Dividends == 0 < Capital Gains causes every distribution row to be skipped,
+        # leaving dcs empty.
+        ph = PriceHistory(None, "TEST", self.tz)
+        df = self._make_df(
+            dividends=[0.0, 0.0, 0.0],
+            capital_gains=[0.0, 0.5, 0.0],
+            close=[10.0, 9.5, 9.6],
+            adj_close=[9.5, 9.5, 9.6],
+        )
+        df_orig = df.copy()
+
+        repaired = ph._repair_capital_gains(df)
+
+        self.assertNotIn("Adj", repaired.columns)
+        self.assertIn("Repaired?", repaired.columns)
+        self.assertFalse(repaired["Repaired?"].any())
+        _pd.testing.assert_frame_equal(repaired.drop(columns=["Repaired?"]), df_orig)
+        _pd.testing.assert_frame_equal(df, df_orig)
+
+    def test_dividend_less_than_capital_gains_no_zero_division(self):
+        ph = PriceHistory(None, "TEST", self.tz)
+        df = self._make_df(
+            dividends=[0.0, 0.2, 0.0],
+            capital_gains=[0.0, 0.5, 0.0],
+            close=[10.0, 9.3, 9.4],
+            adj_close=[9.3, 9.3, 9.4],
+        )
+        df["Repaired?"] = [True, False, False]
+        df_orig = df.copy()
+
+        repaired = ph._repair_capital_gains(df)
+
+        self.assertNotIn("Adj", repaired.columns)
+        _pd.testing.assert_frame_equal(repaired, df_orig)
+
+    def test_capital_gains_only_on_first_row_no_zero_division(self):
+        # idx == 0 is skipped because there is no prior row to measure price drop.
+        ph = PriceHistory(None, "TEST", self.tz)
+        df = self._make_df(
+            dividends=[0.5, 0.0, 0.0],
+            capital_gains=[0.5, 0.0, 0.0],
+            close=[10.0, 10.1, 10.2],
+            adj_close=[10.0, 10.1, 10.2],
+        )
+        df_orig = df.copy()
+
+        repaired = ph._repair_capital_gains(df)
+
+        self.assertNotIn("Adj", repaired.columns)
+        self.assertIn("Repaired?", repaired.columns)
+        self.assertFalse(repaired["Repaired?"].any())
+        _pd.testing.assert_frame_equal(repaired.drop(columns=["Repaired?"]), df_orig)
+
+    def test_history_repair_true_with_capital_gains_only_distribution(self):
+        days = _pd.bdate_range("2025-12-01", periods=5)
+        ts = [int(_pd.Timestamp(d).tz_localize(self.tz).replace(hour=9, minute=30).timestamp()) for d in days]
+        close = [20.0, 20.0, 19.0, 19.1, 19.2]
+        adj_close = [19.0, 19.0, 19.0, 19.1, 19.2]
+        chart = {"chart": {"error": None, "result": [{
+            "meta": {"currency": "USD", "instrumentType": "MUTUALFUND",
+                     "exchangeTimezoneName": self.tz, "priceHint": 2,
+                     "validRanges": ["1d", "5d", "1mo", "max"]},
+            "timestamp": ts,
+            "events": {
+                "capitalGains": {
+                    str(ts[2]): {"amount": 1.0, "date": ts[2]},
+                }
+            },
+            "indicators": {
+                "quote": [{"open": close, "high": close, "low": close, "close": close,
+                           "volume": [100] * len(days)}],
+                "adjclose": [{"adjclose": adj_close}],
+            },
+        }]}}
+
+        class FakeResponse:
+            text = ""
+
+            def json(self):
+                return chart
+
+        class FakeData:
+            def get(self, url, params=None, timeout=None):
+                return FakeResponse()
+            cache_get = get
+
+        ph = PriceHistory(FakeData(), "TESTMF", self.tz, session=object())
+        with mock.patch.object(yf.utils, "require_repair_dependencies"), \
+                mock.patch.object(PriceHistory, "_fix_unit_mixups", side_effect=lambda df, *a, **kw: df):
+            df = ph.history(period="5d", interval="1d", repair=True, auto_adjust=False)
+
+        self.assertEqual(len(df), len(days))
+        self.assertNotIn("Adj", df.columns)
+        self.assertAlmostEqual(df["Capital Gains"].iloc[2], 1.0)
+        self.assertAlmostEqual(df["Dividends"].iloc[2], 0.0)
+        self.assertFalse(df["Repaired?"].any())
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1860,6 +1860,13 @@ class PriceHistory:
                     print(f"- diff_total = {diff_total:.4f}")
                     print(f"- cg_is_double_counted = {cg_is_double_counted}")
 
+        if not dcs:
+            if debug:
+                df['Adj'] = df['Adj'].round(4)
+            else:
+                df = df.drop('Adj', axis=1)
+            return df
+
         pct_double_counted = sum(dcs.values()) / len(dcs)
         if debug:
             print(f"- pct_double_counted = {pct_double_counted*100:.1f}%")
