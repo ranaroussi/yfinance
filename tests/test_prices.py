@@ -702,6 +702,119 @@ class TestPriceHistoryOffline(unittest.TestCase):
                 PriceHistory(data, ticker, tz).history(start=start)
             self.assertEqual(data.get.call_args.kwargs["params"]["period1"], 0)
 
+    def test_resample_5d_ytd_uses_exchange_january_first(self):
+        import warnings
+
+        tz = "America/New_York"
+        ph = PriceHistory(data=None, ticker="TEST", tz=tz)
+        # First observation (2026-03-04) is not on a 5D boundary from
+        # 2026-01-01 (offset 60 is 2026-03-02). Also crosses spring DST
+        # (2026-03-08) and ends partway through the final bucket.
+        index = _pd.DatetimeIndex(
+            ["2026-03-04", "2026-03-06", "2026-03-09", "2026-03-11", "2026-03-12"],
+            tz=tz,
+            name="Date",
+        )
+        daily = _pd.DataFrame({
+            "Open": [1.0, 2.0, 3.0, 4.0, 5.0],
+            "High": [2.0, 3.0, 4.0, 5.0, 6.0],
+            "Low": [0.5, 1.5, 2.5, 3.5, 4.5],
+            "Close": [1.5, 2.5, 3.5, 4.5, 5.5],
+            "Volume": [10, 20, 30, 40, 50],
+        }, index=index)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with mock.patch.object(_pd.Timestamp, "now", return_value=index[-1]):
+                resampled = ph._resample(daily, "1d", "5d", "ytd")
+
+        runtime_warnings = [w for w in caught if issubclass(w.category, RuntimeWarning)]
+        self.assertEqual(runtime_warnings, [])
+        self.assertEqual(str(daily.index.tz), tz)
+
+        expected = _pd.DataFrame({
+            "Open": [1.0, 3.0, 5.0],
+            "Low": [0.5, 2.5, 4.5],
+            "High": [3.0, 5.0, 6.0],
+            "Close": [2.5, 4.5, 5.5],
+            "Volume": [30, 70, 50],
+        }, index=_pd.date_range("2026-03-02", periods=3, freq="5D", tz=tz, name="Date"))
+        _pd.testing.assert_frame_equal(resampled, expected)
+
+    def test_resample_5d_ytd_uses_exchange_timezone_year(self):
+        import warnings
+        from yfinance.scrapers import history as history_mod
+
+        tz = "Asia/Tokyo"
+        ph = PriceHistory(data=None, ticker="TEST", tz=tz)
+        # 2024 was a leap year (366 days, 366 % 5 == 1): anchoring to 2024-01-01
+        # places 2025-01-02 in the 2024-12-31 bucket, whereas anchoring to the
+        # exchange year 2025-01-01 places it in the 2025-01-01 bucket.
+        index = _pd.DatetimeIndex(["2025-01-02", "2025-01-06", "2025-01-07"], tz=tz, name="Date")
+        daily = _pd.DataFrame({
+            "Open": [10.0, 20.0, 30.0],
+            "High": [12.0, 22.0, 32.0],
+            "Low": [9.0, 19.0, 29.0],
+            "Close": [11.0, 21.0, 31.0],
+            "Volume": [100, 200, 300],
+        }, index=index)
+
+        utc_now = _pd.Timestamp("2025-01-01 01:00", tz="UTC")
+        fake_local_dt = mock.MagicMock(wraps=_dt.datetime)
+        fake_local_dt.now.return_value = _dt.datetime(2024, 12, 31, 20, 0)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with mock.patch.object(
+                _pd.Timestamp,
+                "now",
+                side_effect=lambda tz=None: utc_now.tz_convert(tz) if tz is not None else _pd.Timestamp("2024-12-31 20:00"),
+            ) as mock_ts_now, mock.patch.object(history_mod._datetime, "datetime", fake_local_dt):
+                resampled = ph._resample(daily, "1d", "5d", "ytd")
+
+        runtime_warnings = [w for w in caught if issubclass(w.category, RuntimeWarning)]
+        self.assertEqual(runtime_warnings, [])
+        mock_ts_now.assert_called_once_with(tz=index.tz)
+
+        expected = _pd.DataFrame({
+            "Open": [10.0, 20.0],
+            "Low": [9.0, 19.0],
+            "High": [12.0, 32.0],
+            "Close": [11.0, 31.0],
+            "Volume": [100, 500],
+        }, index=_pd.date_range("2025-01-01", periods=2, freq="5D", tz=tz, name="Date"))
+        _pd.testing.assert_frame_equal(resampled, expected)
+
+    def test_resample_5d_ytd_tz_naive_index(self):
+        import warnings
+
+        ph = PriceHistory(data=None, ticker="TEST", tz="America/New_York")
+        index = _pd.DatetimeIndex(["2026-01-02", "2026-01-05", "2026-01-06"], name="Date")
+        daily = _pd.DataFrame({
+            "Open": [1.0, 2.0, 3.0],
+            "High": [2.0, 3.0, 4.0],
+            "Low": [0.5, 1.5, 2.5],
+            "Close": [1.5, 2.5, 3.5],
+            "Volume": [10, 20, 30],
+        }, index=index)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with mock.patch.object(_pd.Timestamp, "now", return_value=_pd.Timestamp("2026-01-10")):
+                resampled = ph._resample(daily, "1d", "5d", "ytd")
+
+        runtime_warnings = [w for w in caught if issubclass(w.category, RuntimeWarning)]
+        self.assertEqual(runtime_warnings, [])
+
+        expected = _pd.DataFrame({
+            "Open": [1.0, 3.0],
+            "Low": [0.5, 2.5],
+            "High": [3.0, 4.0],
+            "Close": [2.5, 3.5],
+            "Volume": [30, 30],
+        }, index=_pd.date_range("2026-01-01", periods=2, freq="5D", name="Date"))
+        _pd.testing.assert_frame_equal(resampled, expected)
+
 
 if __name__ == '__main__':
     unittest.main()

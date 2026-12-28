@@ -879,20 +879,20 @@ class PriceHistory:
             return df
         offset = None
         origin = 'epoch'  # default
-        ytd_week_tz = None
+        ytd_origin_tz = None
 
         if target_interval == '1wk':
             if period == 'ytd':
                 resample_period = '7D'
-                ytd_week_tz = df.index.tz
-                origin = pd.Timestamp(year=pd.Timestamp.now(tz=ytd_week_tz).year, month=1, day=1)
+                ytd_origin_tz = df.index.tz
+                origin = pd.Timestamp(year=pd.Timestamp.now(tz=ytd_origin_tz).year, month=1, day=1)
             else:
                 resample_period = 'W-MON'
         elif target_interval == '5d':
             resample_period = '5D'
             if period == 'ytd':
-                year_start = pd.Timestamp(f"{_datetime.datetime.now().year}-01-01")
-                origin = year_start.tz_localize(df.index.tz)
+                ytd_origin_tz = df.index.tz
+                origin = pd.Timestamp(year=pd.Timestamp.now(tz=ytd_origin_tz).year, month=1, day=1)
         elif target_interval == '1mo':
             resample_period = 'MS'
         elif target_interval == '3mo':
@@ -923,7 +923,7 @@ class PriceHistory:
         resample_map = {k: v for k, v in resample_map.items() if k in df.columns}
         if 'Stock Splits' in df.columns:
             df.loc[df['Stock Splits']==0.0, 'Stock Splits'] = 1.0
-        if ytd_week_tz is not None:
+        if ytd_origin_tz is not None:
             # pandas 3.1 ignores Day origins on tz-aware indexes. Bin by
             # local calendar dates, then restore the exchange timezone.
             df = df.copy(deep=False)
@@ -932,8 +932,8 @@ class PriceHistory:
             df2 = df.resample(resample_period, label='left', closed='left', origin=origin).agg(resample_map)
         else:
             df2 = df.resample(resample_period, label='left', closed='left', offset=offset).agg(resample_map)
-        if ytd_week_tz is not None:
-            df2.index = df2.index.tz_localize(ytd_week_tz, ambiguous=True, nonexistent='shift_forward')
+        if ytd_origin_tz is not None:
+            df2.index = df2.index.tz_localize(ytd_origin_tz, ambiguous=True, nonexistent='shift_forward')
             try:
                 df2.index.freq = resample_period
             except (ValueError, AmbiguousTimeError, NonExistentTimeError):
