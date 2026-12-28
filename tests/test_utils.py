@@ -256,6 +256,35 @@ class TestDateIntervalCheck(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.assertEqual(_parse_user_dt(float(epoch), exchange_tz), expected)
 
+    def test_parse_user_dt_rejects_bool_and_nat(self):
+        exchange_tz = "US/Eastern"
+        invalid_values = [
+            True,
+            False,
+            np.bool_(True),
+            np.bool_(False),
+            pd.NaT,
+            pd.Timestamp("NaT"),
+            np.datetime64("NaT"),
+            np.datetime64("NaT", "ns"),
+            np.datetime64("NaT", "D"),
+            pd.NA,
+            None,
+            float("nan"),
+        ]
+        for val in invalid_values:
+            with self.subTest(val=val, val_type=type(val).__name__):
+                with self.assertRaises(ValueError):
+                    _parse_user_dt(val, exchange_tz)
+
+        # Non-scalar values should also raise a clean ValueError (not array truth-value ambiguity).
+        with self.assertRaisesRegex(ValueError, "Unable to parse input dt"):
+            _parse_user_dt(["2024-01-04", "2024-01-05"], exchange_tz)
+
+        # Ensure integer 0/1 still parse as Unix timestamps (not confused with bools).
+        self.assertEqual(_parse_user_dt(0, exchange_tz), pd.Timestamp(0, unit="s", tz=exchange_tz))
+        self.assertEqual(_parse_user_dt(1, exchange_tz), pd.Timestamp(1, unit="s", tz=exchange_tz))
+
     def test_parse_user_dt_midnight_in_dst_gap(self):
         # Brazil's clocks jumped 00:00 -> 01:00 on 2018-11-04, so midnight did not exist.
         self.assertEqual(_parse_user_dt("2018-11-04", "America/Sao_Paulo"),

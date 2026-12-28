@@ -453,6 +453,8 @@ def snake_case_2_camelCase(s):
 
 
 def _parse_user_dt(dt, exchange_tz=_tz.utc):
+    if isinstance(dt, (bool, _np.bool_)) or (_pd.api.types.is_scalar(dt) and bool(_pd.isna(dt))):
+        raise ValueError(f"Unable to parse input dt {dt} of type {type(dt)}")
     if isinstance(dt, (int, _np.integer)):
         dt = _pd.Timestamp(int(dt), unit="s", tz=exchange_tz)
     else:
