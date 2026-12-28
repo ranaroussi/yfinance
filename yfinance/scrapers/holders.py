@@ -106,11 +106,11 @@ class Holders:
         return data
 
     def _parse_institution_ownership(self, data):
-        holders = data.get("ownershipList", {})
+        holders = data.get("ownershipList") or []
         for owner in holders:
             for k, v in owner.items():
                 owner[k] = self._parse_raw_values(v)
-            del owner["maxAge"]
+            owner.pop("maxAge", None)
         df = pd.DataFrame(holders)
         if not df.empty:
             df["reportDate"] = pd.to_datetime(df["reportDate"], unit="s")
@@ -118,11 +118,11 @@ class Holders:
         self._institutional = df
 
     def _parse_fund_ownership(self, data):
-        holders = data.get("ownershipList", {})
+        holders = data.get("ownershipList") or []
         for owner in holders:
             for k, v in owner.items():
                 owner[k] = self._parse_raw_values(v)
-            del owner["maxAge"]
+            owner.pop("maxAge", None)
         df = pd.DataFrame(holders)
         if not df.empty:
             df["reportDate"] = pd.to_datetime(df["reportDate"], unit="s")
@@ -130,11 +130,11 @@ class Holders:
         self._mutualfund = df
 
     def _parse_major_direct_holders(self, data):
-        holders = data.get("holders", {})
+        holders = data.get("holders") or []
         for owner in holders:
             for k, v in owner.items():
                 owner[k] = self._parse_raw_values(v)
-            del owner["maxAge"]
+            owner.pop("maxAge", None)
         df = pd.DataFrame(holders)
         if not df.empty:
             df["reportDate"] = pd.to_datetime(df["reportDate"], unit="s")
@@ -151,11 +151,11 @@ class Holders:
         self._major = df
 
     def _parse_insider_transactions(self, data):
-        holders = data.get("transactions", {})
+        holders = data.get("transactions") or []
         for owner in holders:
             for k, v in owner.items():
                 owner[k] = self._parse_raw_values(v)
-            del owner["maxAge"]
+            owner.pop("maxAge", None)
         df = pd.DataFrame(holders)
         if not df.empty:
             df["startDate"] = pd.to_datetime(df["startDate"], unit="s")
@@ -173,11 +173,11 @@ class Holders:
         self._insider_transactions = df
 
     def _parse_insider_holders(self, data):
-        holders = data.get("holders", {})
+        holders = data.get("holders") or []
         for owner in holders:
             for k, v in owner.items():
                 owner[k] = self._parse_raw_values(v)
-            del owner["maxAge"]
+            owner.pop("maxAge", None)
         df = pd.DataFrame(holders)
         if not df.empty:
             for col in ["positionDirectDate", "positionIndirectDate", "latestTransDate"]:
@@ -206,7 +206,7 @@ class Holders:
     def _parse_net_share_purchase_activity(self, data):
         df = pd.DataFrame(
             {
-                "Insider Purchases Last " + data.get("period", ""): [
+                "Insider Purchases Last " + (data.get("period") or ""): [
                     "Purchases",
                     "Sales",
                     "Net Shares Purchased (Sold)",
