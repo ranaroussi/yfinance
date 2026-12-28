@@ -5,6 +5,7 @@ from typing import Dict, Optional
 
 from ..config import YfConfig
 from ..const import SECTOR_INDUSTY_MAPPING_LC
+from ..exceptions import YFRateLimitError
 from ..utils import dynamic_docstring, generate_list_table_from_dict, get_yf_logger
 
 from .domain import Domain, _QUERY_URL_
@@ -144,6 +145,8 @@ class Sector(Domain):
             self._top_mutual_funds = self._parse_top_mutual_funds(data.get('topMutualFunds', {}))
             self._industries = self._parse_industries(data.get('industries', {}))
 
+        except YFRateLimitError:
+            raise
         except Exception as e:
             if not YfConfig.debug.hide_exceptions:
                 raise

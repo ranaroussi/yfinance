@@ -6,6 +6,7 @@ from typing import Dict, Optional
 from .. import utils
 from ..config import YfConfig
 from ..data import YfData
+from ..exceptions import YFRateLimitError
 
 from .domain import Domain, _QUERY_URL_
 
@@ -145,6 +146,8 @@ class Industry(Domain):
             self._top_growth_companies = self._parse_top_growth_companies(data.get('topGrowthCompanies'))
 
             return result
+        except YFRateLimitError:
+            raise
         except Exception as e:
             if not YfConfig.debug.hide_exceptions:
                 raise
