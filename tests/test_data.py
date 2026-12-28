@@ -199,5 +199,102 @@ class TestSetSessionCacheDetection(unittest.TestCase):
             self.data._set_session(session)
 
 
+class TestGetCookieCsrfConsentParsing(unittest.TestCase):
+    """_get_cookie_csrf returns False cleanly when consent markup omits tokens or values."""
+
+    def setUp(self):
+        SingletonMeta._instances.pop(YfData, None)
+        self.data = YfData()
+        self.data._cookie = None
+        self.data._crumb = None
+        self.data._cookie_strategy = "csrf"
+        self.session_get = MagicMock()
+        self.session_post = MagicMock()
+        self.data._session.get = self.session_get
+        self.data._session.post = self.session_post
+
+        load_patcher = patch.object(self.data, "_load_cookie_curlCffi", return_value=False)
+        save_patcher = patch.object(self.data, "_save_cookie_curlCffi")
+        self.mock_load = load_patcher.start()
+        self.mock_save = save_patcher.start()
+        self.addCleanup(load_patcher.stop)
+        self.addCleanup(save_patcher.stop)
+
+    def tearDown(self):
+        SingletonMeta._instances.pop(YfData, None)
+
+    def _run_with_html(self, html: bytes) -> bool:
+        self.session_get.return_value = MagicMock(content=html)
+        return self.data._get_cookie_csrf(timeout=5)
+
+    def test_missing_session_id_input_returns_false(self):
+        result = self._run_with_html(b'<form><input name="csrfToken" value="tok123"></form>')
+        self.assertFalse(result)
+        self.assertIsNone(self.data._cookie)
+        self.session_post.assert_not_called()
+        self.mock_save.assert_not_called()
+
+    def test_missing_csrf_token_value_returns_false(self):
+        result = self._run_with_html(
+            b'<form><input name="csrfToken"><input name="sessionId" value="sid123"></form>'
+        )
+        self.assertFalse(result)
+        self.assertIsNone(self.data._cookie)
+        self.session_post.assert_not_called()
+        self.mock_save.assert_not_called()
+
+    def test_empty_csrf_token_value_returns_false(self):
+        result = self._run_with_html(
+            b'<form><input name="csrfToken" value=""><input name="sessionId" value="sid123"></form>'
+        )
+        self.assertFalse(result)
+        self.assertIsNone(self.data._cookie)
+        self.session_post.assert_not_called()
+        self.mock_save.assert_not_called()
+
+    def test_missing_session_id_value_returns_false(self):
+        result = self._run_with_html(
+            b'<form><input name="csrfToken" value="tok123"><input name="sessionId"></form>'
+        )
+        self.assertFalse(result)
+        self.assertIsNone(self.data._cookie)
+        self.session_post.assert_not_called()
+        self.mock_save.assert_not_called()
+
+    def test_empty_session_id_value_returns_false(self):
+        result = self._run_with_html(
+            b'<form><input name="csrfToken" value="tok123"><input name="sessionId" value=""></form>'
+        )
+        self.assertFalse(result)
+        self.assertIsNone(self.data._cookie)
+        self.session_post.assert_not_called()
+        self.mock_save.assert_not_called()
+
+    def test_valid_consent_inputs_submit_and_return_true(self):
+        result = self._run_with_html(
+            b'<form><input name="csrfToken" value="tok123"><input name="sessionId" value="sid123"></form>'
+        )
+        self.assertTrue(result)
+        self.assertTrue(self.data._cookie)
+        self.session_post.assert_called_once()
+        self.assertEqual(
+            self.session_post.call_args.kwargs["url"],
+            "https://consent.yahoo.com/v2/collectConsent?sessionId=sid123",
+        )
+        self.assertEqual(self.session_post.call_args.kwargs["data"]["csrfToken"], "tok123")
+        self.assertEqual(self.session_post.call_args.kwargs["data"]["sessionId"], "sid123")
+        self.mock_save.assert_called_once()
+
+    def test_get_cookie_and_crumb_falls_back_to_basic_on_missing_session_id(self):
+        self.session_get.return_value = MagicMock(
+            content=b'<form><input name="csrfToken" value="tok123"></form>'
+        )
+        with patch.object(self.data, "_get_cookie_and_crumb_basic", return_value="basic-crumb") as mock_basic:
+            crumb, strategy = self.data._get_cookie_and_crumb(timeout=5)
+        self.assertEqual(crumb, "basic-crumb")
+        self.assertEqual(strategy, "basic")
+        mock_basic.assert_called_once_with(5)
+
+
 if __name__ == "__main__":
     unittest.main()

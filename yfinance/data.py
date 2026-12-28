@@ -319,11 +319,20 @@ class YfData(metaclass=SingletonMeta):
         if csrfTokenInput is None:
             utils.get_yf_logger().debug('Failed to find "csrfToken" in response')
             return False
-        csrfToken = csrfTokenInput['value']
+        csrfToken = csrfTokenInput.get('value')
+        if not csrfToken:
+            utils.get_yf_logger().debug('Failed to find "csrfToken" value in response')
+            return False
         utils.get_yf_logger().debug(f'csrfToken = {csrfToken}')
         sessionIdInput = soup.find('input', attrs={'name': 'sessionId'})
-        sessionId = sessionIdInput['value']
-        utils.get_yf_logger().debug(f"sessionId='{sessionId}")
+        if sessionIdInput is None:
+            utils.get_yf_logger().debug('Failed to find "sessionId" in response')
+            return False
+        sessionId = sessionIdInput.get('value')
+        if not sessionId:
+            utils.get_yf_logger().debug('Failed to find "sessionId" value in response')
+            return False
+        utils.get_yf_logger().debug(f"sessionId='{sessionId}'")
 
         originalDoneUrl = 'https://finance.yahoo.com/'
         namespace = 'yahoo'
