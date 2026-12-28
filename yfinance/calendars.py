@@ -201,9 +201,9 @@ class Calendars:
         self._start = _start or datetime.now().strftime(DATE_STR_FORMAT)
         self._end = _end or (datetime.strptime(self._start, DATE_STR_FORMAT) + timedelta(days=7)).strftime(DATE_STR_FORMAT)
 
-        if not start and end:
+        if not _start and _end:
             self._logger.debug(f"Incomplete boundary: did not provide `start`, using today {self._start=} to {self._end=}")
-        elif start and not end:
+        elif _start and not _end:
             self._logger.debug(f"Incomplete boundary: did not provide `end`, using {self._start=} to {self._end=}: +7 days from self._start")
 
         self._most_active_qy: CalendarQuery = CalendarQuery("or", [])
@@ -339,7 +339,7 @@ class Calendars:
         """
         _start = self._parse_date_param(start)
         _end = self._parse_date_param(end)
-        if (start and not end) or (end and not start):
+        if bool(_start) != bool(_end):
             warnings.warn(
                 "When providing custom `start` and `end` parameters, you may want to specify both, to avoid unexpected behaviour.",
                 UserWarning,
@@ -384,7 +384,7 @@ class Calendars:
         """
         _start = self._parse_date_param(start)
         _end = self._parse_date_param(end)
-        if (start and not end) or (end and not start):
+        if bool(_start) != bool(_end):
             warnings.warn(
                 "When providing custom `start` and `end` parameters, you may want to specify both, to avoid unexpected behaviour.",
                 UserWarning,
@@ -445,7 +445,7 @@ class Calendars:
         """
         _start = self._parse_date_param(start)
         _end = self._parse_date_param(end)
-        if (start and not end) or (end and not start):
+        if bool(_start) != bool(_end):
             warnings.warn(
                 "When providing custom `start` and `end` parameters, you may want to specify both, to avoid unexpected behaviour.",
                 UserWarning,
