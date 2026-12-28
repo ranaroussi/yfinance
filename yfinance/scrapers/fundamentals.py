@@ -227,7 +227,7 @@ class Financials:
 
         # Trailing 12 months return only the first column.
         if (timescale == "trailing"):
-            df = df.iloc[:, [0]]
+            df = df.iloc[:, :1]
 
         return df
 
