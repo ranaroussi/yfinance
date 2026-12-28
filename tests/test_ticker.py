@@ -484,6 +484,18 @@ class TestTickerEarnings(unittest.TestCase):
         self.assertEqual(quarterly.loc["4Q2025", "Earnings"], 11)
         self.assertEqual(as_dict["financialCurrency"], "USD")
 
+    def test_earnings_invalid_freq(self):
+        ticker = yf.Ticker("GOOGL", session=self.session)
+        with patch.object(ticker._fundamentals._data, "get_raw_json") as get:
+            for invalid_freq in ("financialCurrency", "monthly", "trailing", "", None, []):
+                with self.subTest(freq=invalid_freq, as_dict=False):
+                    with self.assertRaises(ValueError):
+                        ticker.get_earnings(freq=invalid_freq)
+                with self.subTest(freq=invalid_freq, as_dict=True):
+                    with self.assertRaises(ValueError):
+                        ticker.get_earnings(as_dict=True, freq=invalid_freq)
+            get.assert_not_called()
+
     # Below will fail because not ported to Yahoo API
 
     # def test_earnings_forecasts(self):

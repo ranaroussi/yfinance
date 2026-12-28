@@ -458,6 +458,8 @@ class TickerBase:
                 "yearly" or "quarterly"
                 Default is "yearly"
         """
+        if freq not in ("yearly", "quarterly"):
+            raise ValueError(f"Illegal argument: freq must be one of ['yearly', 'quarterly'], not {freq!r}")
 
         earnings = self._fundamentals.earnings
         data = earnings[freq]
