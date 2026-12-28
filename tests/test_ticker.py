@@ -2419,3 +2419,140 @@ class TestCorporateActions(unittest.TestCase):
         empty = {"quoteSummary": {"result": [{"corporateActions": {"corporateActions": []}}]}}
         with patch.object(ticker._quote, "_fetch", return_value=empty):
             self.assertTrue(ticker.corporate_actions.empty)
+
+
+class TestHistoryPeriodWithStartEnd(unittest.TestCase):
+    @staticmethod
+    def _mock_chart_data(valid_ranges=None):
+        import datetime as _dt
+
+        base = int(_dt.datetime(2024, 6, 3, 13, 30, tzinfo=_dt.timezone.utc).timestamp())
+        ts = [base + 86400 * i for i in range(3)]
+        chart = {"chart": {"result": [{
+            "meta": {
+                "currency": "USD", "symbol": "AAPL", "exchangeName": "NMS",
+                "instrumentType": "EQUITY", "firstTradeDate": ts[0],
+                "regularMarketTime": ts[-1], "gmtoffset": -14400,
+                "timezone": "EDT", "exchangeTimezoneName": "America/New_York",
+                "regularMarketPrice": 100.0, "chartPreviousClose": 99.0,
+                "dataGranularity": "1d", "range": "ytd",
+                "validRanges": valid_ranges if valid_ranges is not None else ["1d", "5d", "1mo", "ytd", "max"],
+            },
+            "timestamp": ts,
+            "indicators": {
+                "quote": [{"open": [100.0] * 3, "high": [101.0] * 3,
+                           "low": [99.0] * 3, "close": [100.5] * 3,
+                           "volume": [1000] * 3}],
+                "adjclose": [{"adjclose": [100.5] * 3}],
+            },
+        }], "error": None}}
+        resp = MagicMock()
+        resp.text = json.dumps(chart)
+        resp.json.return_value = chart
+        data = MagicMock()
+        data.get.return_value = resp
+        data.cache_get.return_value = resp
+        return data
+
+    def test_ytd_with_start_or_end_raises_clear_value_error(self):
+        from yfinance.scrapers.history import PriceHistory
+
+        cases = [
+            {"period": "ytd", "start": "2024-06-01"},
+            {"period": "ytd", "end": "2024-06-01"},
+            {"period": "YTD", "start": "2024-06-01"},
+            {"period": "YTD", "end": "2024-06-01"},
+            {"period": "ytd", "start": 0},
+        ]
+        for kwargs in cases:
+            with self.subTest(**kwargs):
+                data = MagicMock()
+                ph = PriceHistory(data, "AAPL", "America/New_York")
+                with self.assertRaises(ValueError) as cm:
+                    ph.history(**kwargs)
+                self.assertIn("ytd", str(cm.exception).lower())
+                self.assertNotIn("invalid literal", str(cm.exception))
+                data.get.assert_not_called()
+                data.cache_get.assert_not_called()
+
+    def test_period_with_both_start_and_end_raises_value_error(self):
+        from yfinance.scrapers.history import PriceHistory
+
+        for period in ("ytd", "YTD", "max", "MAX", "1mo"):
+            with self.subTest(period=period):
+                data = MagicMock()
+                ph = PriceHistory(data, "AAPL", "America/New_York")
+                with self.assertRaises(ValueError) as cm:
+                    ph.history(period=period, start="2024-01-01", end="2024-06-01")
+                self.assertIn("maximum 2", str(cm.exception))
+                data.get.assert_not_called()
+                data.cache_get.assert_not_called()
+
+    def test_ytd_without_start_end_succeeds(self):
+        from yfinance.scrapers.history import PriceHistory
+
+        for period in ("ytd", "YTD"):
+            with self.subTest(period=period):
+                data = self._mock_chart_data()
+                ph = PriceHistory(data, "AAPL", "America/New_York")
+                with patch.dict(YfConfig.debug.data, {"hide_exceptions": False}):
+                    df = ph.history(period=period, interval="1d")
+                self.assertEqual(len(df), 3)
+                self.assertEqual(data.get.call_args.kwargs["params"]["range"], "ytd")
+
+    def test_max_with_start_clears_period_for_truncated_valid_ranges(self):
+        from yfinance.scrapers.history import PriceHistory
+
+        data = self._mock_chart_data(valid_ranges=["1d", "5d"])
+        ph = PriceHistory(data, "AAPL", "America/New_York")
+        with patch.dict(YfConfig.debug.data, {"hide_exceptions": False}):
+            df = ph.history(period="max", start="2024-06-01", interval="1d")
+        self.assertEqual(len(df), 3)
+        params = data.get.call_args.kwargs["params"]
+        self.assertIn("period1", params)
+        self.assertIn("period2", params)
+        self.assertNotIn("range", params)
+
+    def test_max_with_end_succeeds(self):
+        from yfinance.scrapers.history import PriceHistory
+
+        data = self._mock_chart_data(valid_ranges=["1d", "5d"])
+        ph = PriceHistory(data, "AAPL", "America/New_York")
+        with patch.dict(YfConfig.debug.data, {"hide_exceptions": False}):
+            df = ph.history(period="max", end="2024-06-10", interval="1d")
+        self.assertEqual(len(df), 3)
+        params = data.cache_get.call_args.kwargs["params"]
+        self.assertIn("period1", params)
+        self.assertIn("period2", params)
+        self.assertLess(params["period1"], params["period2"])
+
+    def test_duration_period_with_start_or_end_still_works(self):
+        from yfinance.scrapers.history import PriceHistory
+
+        data_start = self._mock_chart_data()
+        ph = PriceHistory(data_start, "AAPL", "America/New_York")
+        with patch.dict(YfConfig.debug.data, {"hide_exceptions": False}):
+            df = ph.history(period="5d", start="2024-06-01", interval="1d")
+        self.assertEqual(len(df), 3)
+        params_start = data_start.cache_get.call_args.kwargs["params"]
+        self.assertEqual(params_start["period2"] - params_start["period1"], 5 * 86400)
+
+        data_end = self._mock_chart_data()
+        ph = PriceHistory(data_end, "AAPL", "America/New_York")
+        with patch.dict(YfConfig.debug.data, {"hide_exceptions": False}):
+            df = ph.history(period="5d", end="2024-06-10", interval="1d")
+        self.assertEqual(len(df), 3)
+        params_end = data_end.cache_get.call_args.kwargs["params"]
+        self.assertEqual(params_end["period2"] - params_end["period1"], 5 * 86400)
+
+    def test_uppercase_ytd_with_repair_multiday_uses_jan_1_start(self):
+        from yfinance.scrapers.history import PriceHistory
+
+        data = MagicMock()
+        ph = PriceHistory(data, "AAPL", "America/New_York")
+        with patch("yfinance.utils.require_repair_dependencies"), \
+                patch.dict(YfConfig.debug.data, {"hide_exceptions": True}):
+            ph.history(period="YTD", interval="1wk", repair=True)
+        params = data.get.call_args.kwargs["params"]
+        start_ts = pd.Timestamp(params["period1"], unit="s", tz="UTC").tz_convert("America/New_York")
+        self.assertEqual((start_ts.month, start_ts.day), (1, 1))

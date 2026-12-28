@@ -273,13 +273,13 @@ class PriceHistory:
                     else:
                         logger.error(err_msg)
                     return utils.empty_df()
-                if period == 'ytd':
+                if period.lower() == 'ytd':
                     start = _datetime.date(pd.Timestamp.now('UTC').tz_convert(tz).year, 1, 1)
                 else:
                     start = pd.Timestamp.now('UTC').tz_convert(tz).date()
                     start -= utils._interval_to_timedelta(period)
                     start -= _datetime.timedelta(days=4)
-                period_user = period
+                period_user = period.lower()
                 period = None
             interval = '1d'
 
@@ -316,7 +316,9 @@ class PriceHistory:
                 end_dt = pd.Timestamp.now('UTC').tz_convert(tz)
                 end = int(end_dt.timestamp())
         else:
-            if period.lower() == "max":
+            if start is not None and end is not None:
+                raise ValueError("Setting period, start and end is nonsense. Set maximum 2 of them.")
+            elif period.lower() == "max":
                 if end is None:
                     end = int(_time.time())
                 if start is None:
@@ -329,14 +331,14 @@ class PriceHistory:
                     else:
                         start = end - 3122064000  # 99 years
                     start += 5 # allow for processing time
-                    # 'max' is now explicit start/end: clear it so the
-                    # validRanges check below does not reject the request
-                    # when Yahoo returns a truncated validRanges (e.g.
-                    # ['1d', '5d']) that omits 'max' (#2014).
-                    period = None
-            elif start is not None and end is not None:
-                raise ValueError("Setting period, start and end is nonsense. Set maximum 2 of them.")
+                # 'max' is now explicit start/end: clear it so the
+                # validRanges check below does not reject the request
+                # when Yahoo returns a truncated validRanges (e.g.
+                # ['1d', '5d']) that omits 'max' (#2014).
+                period = None
             elif start is not None or end is not None:
+                if period.lower() == "ytd":
+                    raise ValueError("Cannot combine period='ytd' with 'start' or 'end'.")
                 period_td = utils._interval_to_timedelta(period)
                 if end is None:
                     end_dt = start_dt + period_td
