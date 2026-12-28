@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch, MagicMock
 from yfinance.const import EQUITY_SCREENER_FIELDS
 from yfinance.screener.screener import screen
-from yfinance.screener.query import EquityQuery
+from yfinance.screener.query import EquityQuery, FundQuery, ETFQuery
 
 
 class TestScreener(unittest.TestCase):
@@ -89,6 +89,63 @@ class TestNumpyScreenerOperands(unittest.TestCase):
         query = EquityQuery('GT', ['intradaymarketcap', value])
         payload = json.loads(json.dumps(query.to_dict()))
         self.assertEqual(payload['operands'][1], 2**63 + 1)
+
+
+class TestQueryValidation(unittest.TestCase):
+    def test_btwn_rejects_bool_operands(self):
+        cases = [
+            (EquityQuery, ['eodprice', True, 10]),
+            (EquityQuery, ['eodprice', 1, False]),
+            (EquityQuery, ['eodprice', False, True]),
+            (FundQuery, ['intradayprice', True, 10]),
+            (ETFQuery, ['intradayprice', 1, False]),
+        ]
+        for query_cls, operands in cases:
+            with self.subTest(query_cls=query_cls.__name__, operands=operands):
+                with self.assertRaises(TypeError):
+                    query_cls('btwn', operands)
+
+        valid = EquityQuery('btwn', ['eodprice', 1, 10.5])
+        self.assertEqual(valid.operands, ['eodprice', 1, 10.5])
+
+    def test_gt_lt_rejects_bool_operands(self):
+        for op in ('gt', 'lt', 'gte', 'lte'):
+            for value in (True, False):
+                with self.subTest(op=op, value=value):
+                    with self.assertRaises(TypeError):
+                        EquityQuery(op, ['eodprice', value])
+
+        for query_cls in (FundQuery, ETFQuery):
+            with self.subTest(query_cls=query_cls.__name__):
+                with self.assertRaises(TypeError):
+                    query_cls('gt', ['intradayprice', True])
+
+        valid = EquityQuery('gte', ['eodprice', 3.5])
+        self.assertEqual(valid.operands, ['eodprice', 3.5])
+
+    def test_or_and_rejects_mismatched_query_types(self):
+        eq_q = EquityQuery('gt', ['eodprice', 3])
+        fund_q = FundQuery('eq', ['exchange', 'NAS'])
+        etf_q = ETFQuery('eq', ['region', 'us'])
+
+        mismatched_cases = [
+            (EquityQuery, [eq_q, fund_q]),
+            (EquityQuery, [eq_q, etf_q]),
+            (FundQuery, [fund_q, eq_q]),
+            (FundQuery, [fund_q, etf_q]),
+            (ETFQuery, [etf_q, eq_q]),
+            (ETFQuery, [etf_q, fund_q]),
+        ]
+        for op in ('and', 'or'):
+            for query_cls, operands in mismatched_cases:
+                with self.subTest(op=op, query_cls=query_cls.__name__, operands=[type(q).__name__ for q in operands]):
+                    with self.assertRaises(TypeError):
+                        query_cls(op, operands)
+
+        for op in ('and', 'or'):
+            self.assertEqual(EquityQuery(op, [eq_q, EquityQuery('lt', ['eodprice', 100])]).operator, op.upper())
+            self.assertEqual(FundQuery(op, [fund_q, FundQuery('gt', ['intradayprice', 10])]).operator, op.upper())
+            self.assertEqual(ETFQuery(op, [etf_q, ETFQuery('gt', ['intradayprice', 10])]).operator, op.upper())
 
 
 if __name__ == '__main__':
