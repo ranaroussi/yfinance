@@ -161,5 +161,68 @@ class TestLookupCache(unittest.TestCase):
         self.assertEqual(self.lookup._data.get.call_count, 2)
 
 
+class TestLookupParseResponse(unittest.TestCase):
+    """Offline tests for Lookup._parse_response and null response field guards."""
+
+    def test_parse_response_null_and_empty_fields(self):
+        payloads = [
+            None,
+            {},
+            {"finance": None},
+            {"finance": {"result": None, "error": None}},
+            {"finance": {"result": []}},
+            {"finance": {"result": [None]}},
+            {"finance": {"result": [{"documents": None}]}},
+            {"finance": {"result": [{"documents": []}]}},
+            {"finance": {"result": [{"documents": [None]}]}},
+            {"finance": {"result": [{"documents": [{"shortName": "No Symbol"}]}]}},
+        ]
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                df = yf.Lookup._parse_response(payload)
+                self.assertIsInstance(df, pd.DataFrame)
+                self.assertTrue(df.empty)
+
+    def test_parse_response_skips_null_documents_and_preserves_valid_rows(self):
+        payload = {
+            "finance": {
+                "error": None,
+                "result": [
+                    {
+                        "documents": [
+                            None,
+                            {"symbol": "AAPL", "shortName": "Apple Inc."},
+                            None,
+                        ]
+                    }
+                ],
+            }
+        }
+        df = yf.Lookup._parse_response(payload)
+        self.assertIsInstance(df, pd.DataFrame)
+        self.assertEqual(df.index.tolist(), ["AAPL"])
+        self.assertEqual(df.loc["AAPL", "shortName"], "Apple Inc.")
+
+    def test_get_all_handles_null_response_fields_offline(self):
+        payloads = [
+            None,
+            {"finance": None},
+            {"finance": {"result": None, "error": None}},
+            {"finance": {"result": [None]}},
+            {"finance": {"result": [{"documents": None}]}},
+        ]
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                lookup = yf.Lookup("AAPL")
+                fake_resp = mock.Mock(text="{}")
+                fake_resp.json.return_value = payload
+                lookup._data = mock.Mock()
+                lookup._data.get.return_value = fake_resp
+
+                df = lookup.get_all(count=5)
+                self.assertIsInstance(df, pd.DataFrame)
+                self.assertTrue(df.empty)
+
+
 if __name__ == "__main__":
     unittest.main()

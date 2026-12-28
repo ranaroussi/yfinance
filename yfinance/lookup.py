@@ -86,8 +86,9 @@ class Lookup:
             return {}
 
         # Error returned
-        if data.get("finance", {}).get("error", {}):
-            error = data.get("finance", {}).get("error", {})
+        finance = data.get("finance") if isinstance(data, dict) else None
+        error = finance.get("error") if isinstance(finance, dict) else None
+        if error:
             raise YFDataException(f"{self.query}: 'lookup' fetch returned error: {error}")
 
         self._cache[cache_key] = data
@@ -95,10 +96,21 @@ class Lookup:
 
     @staticmethod
     def _parse_response(response: dict) -> pd.DataFrame:
-        finance = response.get("finance", {})
-        result = finance.get("result", [])
-        result = result[0] if len(result) > 0 else {}
-        documents = result.get("documents", [])
+        if not isinstance(response, dict):
+            return pd.DataFrame()
+        finance = response.get("finance")
+        if not isinstance(finance, dict):
+            return pd.DataFrame()
+        result = finance.get("result")
+        if not isinstance(result, list) or len(result) == 0:
+            return pd.DataFrame()
+        first_result = result[0]
+        if not isinstance(first_result, dict):
+            return pd.DataFrame()
+        documents = first_result.get("documents")
+        if not isinstance(documents, list):
+            return pd.DataFrame()
+        documents = [doc for doc in documents if isinstance(doc, dict)]
         df = pd.DataFrame(documents)
         if "symbol" not in df.columns:
             return pd.DataFrame()
