@@ -1053,5 +1053,83 @@ class TestRepairMultidayResample(unittest.TestCase):
                 self._check_resampled(df, interval, days, close)
 
 
+class TestFixUnitRandomMixups(unittest.TestCase):
+    tz = "America/New_York"
+
+    def _make_df(self, base=100.0):
+        idx = _pd.date_range("2024-01-01", periods=5, freq="B", tz=self.tz)
+        return _pd.DataFrame({
+            "Open": [base] * 5,
+            "High": [base + 1.0] * 5,
+            "Low": [base - 1.0] * 5,
+            "Close": [base + 0.5] * 5,
+            "Adj Close": [base + 0.5] * 5,
+            "Volume": [1000] * 5,
+        }, index=idx)
+
+    def test_100x_mixup_not_reprocessed_by_001x_crude_pass(self):
+        # A 100x-too-large cell whose * 0.01 crude repair lands on tag (-1.0)
+        # must not be re-matched by the 0.01x (f_rcp) crude pass and multiplied by 100.
+        idx = _pd.date_range("2024-01-01", periods=5, freq="B", tz=self.tz)
+        df = _pd.DataFrame({
+            "Open": [-1.05, -1.05, -100.0, -1.05, -1.05],
+            "High": [-0.95] * 5,
+            "Low": [-1.15] * 5,
+            "Close": [-1.05] * 5,
+            "Adj Close": [-1.05] * 5,
+            "Volume": [1000] * 5,
+        }, index=idx)
+
+        ph = PriceHistory(None, "TEST", self.tz)
+        with mock.patch.object(ph, "_reconstruct_intervals_batch", side_effect=lambda d, *a, **kw: d):
+            repaired = ph._fix_unit_random_mixups(df, "1d", self.tz, prepost=False)
+
+        self.assertEqual(repaired.loc[idx[2], "Open"], -100.0)
+
+    def test_100x_and_001x_crude_repair_directions(self):
+        df_bad = self._make_df(100.0)
+        df_bad.loc[df_bad.index[1], "Open"] = 10000.0
+        df_bad.loc[df_bad.index[3], "Close"] = 1.005
+
+        ph = PriceHistory(None, "TEST", self.tz)
+        with mock.patch.object(ph, "_reconstruct_intervals_batch", side_effect=lambda d, *a, **kw: d):
+            repaired = ph._fix_unit_random_mixups(df_bad, "1d", self.tz, prepost=False)
+
+        self.assertAlmostEqual(repaired.loc[df_bad.index[1], "Open"], 100.0)
+        self.assertAlmostEqual(repaired.loc[df_bad.index[3], "Close"], 100.5)
+
+    def test_repair_logging_counts_tagged_cells(self):
+        df_bad = self._make_df(100.0)
+        df_bad.loc[df_bad.index[1], "Open"] = 10000.0
+        df_bad.loc[df_bad.index[3], "Close"] = 1.005
+
+        ph = PriceHistory(None, "TEST", self.tz)
+
+        # Both cells fixed crudely when reconstruction leaves tags untouched.
+        with mock.patch.object(ph, "_reconstruct_intervals_batch", side_effect=lambda d, *a, **kw: d):
+            with self.assertLogs("yfinance", level="INFO") as cm:
+                ph._fix_unit_random_mixups(df_bad, "1d", self.tz, prepost=False)
+        self.assertTrue(
+            any("fixed 2/2 currency unit mixups (2 crudely)" in msg for msg in cm.output),
+            f"Unexpected log messages: {cm.output}",
+        )
+
+        # One cell fixed by reconstruction, one fixed crudely.
+        def fake_reconstruct(d, *args, **kwargs):
+            d = d.copy()
+            d.loc[df_bad.index[1], "Open"] = 100.0
+            d["Repaired?"] = False
+            d.loc[df_bad.index[1], "Repaired?"] = True
+            return d
+
+        with mock.patch.object(ph, "_reconstruct_intervals_batch", side_effect=fake_reconstruct):
+            with self.assertLogs("yfinance", level="INFO") as cm:
+                ph._fix_unit_random_mixups(df_bad, "1d", self.tz, prepost=False)
+        self.assertTrue(
+            any("fixed 2/2 currency unit mixups (1 crudely)" in msg for msg in cm.output),
+            f"Unexpected log messages: {cm.output}",
+        )
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -1508,7 +1508,7 @@ class PriceHistory:
         f = ratio_rounded == 100
         ratio_rcp = 1.0/ratio
         ratio_rcp_rounded = (ratio_rcp / 20).round() * 20  # round ratio to nearest 20
-        f_rcp = (ratio_rounded == 100) | (ratio_rcp_rounded == 100)
+        f_rcp = ratio_rcp_rounded == 100
         f_either = f | f_rcp
         if not f_either.any():
             logger.debug("No sporadic 100x errors", extra=log_extras)
@@ -1523,7 +1523,7 @@ class PriceHistory:
             c = data_cols[i]
             df2.loc[fi, c] = tag
 
-        n_before = (df2_data == tag).sum()
+        n_before = (df2[data_cols].to_numpy() == tag).sum()
         df2 = self._reconstruct_intervals_batch(df2, interval, prepost, tag)
         df2_tagged = df2[data_cols].to_numpy() == tag
         n_after = (df2[data_cols].to_numpy() == tag).sum()
