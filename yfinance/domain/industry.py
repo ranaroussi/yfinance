@@ -1,7 +1,7 @@
 from __future__ import print_function
 
 import pandas as _pd
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from .. import utils
 from ..config import YfConfig
@@ -85,48 +85,52 @@ class Industry(Domain):
         self._ensure_fetched(self._top_growth_companies)
         return self._top_growth_companies
     
-    def _parse_top_performing_companies(self, top_performing_companies: Dict) -> Optional[_pd.DataFrame]:
+    def _parse_top_performing_companies(self, top_performing_companies: Optional[List[Dict]]) -> Optional[_pd.DataFrame]:
         """
         Parses the top performing companies data.
         
         Args:
-            top_performing_companies (Dict): Dictionary containing top performing companies data.
+            top_performing_companies (Optional[List[Dict]]): List of dictionaries containing top performing companies data.
         
         Returns:
             Optional[pd.DataFrame]: DataFrame containing parsed top performing companies data.
         """
-        companies_column = ['symbol','name','ytd return','last price','target price']
+        companies_column = ['symbol', 'name', 'ytd return', 'last price', 'target price']
         companies_values = [(c.get('symbol', None),
                              c.get('name', None),
-                             c.get('ytdReturn',{}).get('raw', None),
-                             c.get('lastPrice',{}).get('raw', None),
-                             c.get('targetPrice',{}).get('raw', None),) for c in top_performing_companies]
-        
-        if not companies_values: 
+                             (c.get('ytdReturn') or {}).get('raw', None),
+                             (c.get('lastPrice') or {}).get('raw', None),
+                             (c.get('targetPrice') or {}).get('raw', None),)
+                            for c in (top_performing_companies or [])
+                            if isinstance(c, dict)]
+
+        if not companies_values:
             return None
 
-        return _pd.DataFrame(companies_values, columns = companies_column).set_index('symbol')
+        return _pd.DataFrame(companies_values, columns=companies_column).set_index('symbol')
     
-    def _parse_top_growth_companies(self, top_growth_companies: Dict) -> Optional[_pd.DataFrame]:
+    def _parse_top_growth_companies(self, top_growth_companies: Optional[List[Dict]]) -> Optional[_pd.DataFrame]:
         """
         Parses the top growth companies data.
         
         Args:
-            top_growth_companies (Dict): Dictionary containing top growth companies data.
+            top_growth_companies (Optional[List[Dict]]): List of dictionaries containing top growth companies data.
         
         Returns:
             Optional[pd.DataFrame]: DataFrame containing parsed top growth companies data.
         """
-        companies_column = ['symbol','name','ytd return','growth estimate']
+        companies_column = ['symbol', 'name', 'ytd return', 'growth estimate']
         companies_values = [(c.get('symbol', None),
                              c.get('name', None),
-                             c.get('ytdReturn',{}).get('raw', None),
-                             c.get('growthEstimate',{}).get('raw', None),) for c in top_growth_companies]
-        
-        if not companies_values: 
+                             (c.get('ytdReturn') or {}).get('raw', None),
+                             (c.get('growthEstimate') or {}).get('raw', None),)
+                            for c in (top_growth_companies or [])
+                            if isinstance(c, dict)]
+
+        if not companies_values:
             return None
 
-        return _pd.DataFrame(companies_values, columns = companies_column).set_index('symbol')
+        return _pd.DataFrame(companies_values, columns=companies_column).set_index('symbol')
 
     def _fetch_and_parse(self) -> None:
         """
@@ -141,8 +145,12 @@ class Industry(Domain):
 
             self._sector_key = data.get('sectorKey')
             self._sector_name = data.get('sectorName')
-            self._top_performing_companies = self._parse_top_performing_companies(data.get('topPerformingCompanies'))
-            self._top_growth_companies = self._parse_top_growth_companies(data.get('topGrowthCompanies'))
+            self._top_performing_companies = self._parse_top_performing_companies(
+                data.get('topPerformingCompanies') or []
+            )
+            self._top_growth_companies = self._parse_top_growth_companies(
+                data.get('topGrowthCompanies') or []
+            )
 
             return result
         except Exception as e:
