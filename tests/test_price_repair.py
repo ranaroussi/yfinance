@@ -960,6 +960,57 @@ class TestPriceRepairLevelShift(unittest.TestCase):
             self.assertFalse(repaired_df['Repaired?'].any())
 
 
+class TestPriceRepairReconstructSplit(unittest.TestCase):
+    # Offline: the 1h data used for reconstruction is made up, not fetched.
+    tz = "Asia/Taipei"
+
+    def _repair(self, split, fine_ratio):
+        # One missing day, then a stock split. The 1d prices are split-adjusted,
+        # and the 1h prices are fine_ratio times the 1d prices.
+        end = _pd.Timestamp.now(self.tz).normalize()
+        dates = _pd.bdate_range(end=end - _pd.Timedelta(days=7), periods=20)
+        close = 100.0 + _np.arange(len(dates))
+        df = _pd.DataFrame({c: close for c in ["Open", "High", "Low", "Close", "Adj Close"]}, index=dates)
+        df["Volume"] = 5000.0
+        df["Dividends"] = 0.0
+        df["Stock Splits"] = 0.0
+        df.loc[dates[-2], "Stock Splits"] = split
+
+        df_1h = _pd.concat([df.set_index(dates + _pd.Timedelta(hours=h)) for h in range(9, 14)]).sort_index()
+        df_1h[["Open", "High", "Low", "Close", "Adj Close"]] *= fine_ratio
+        df_1h["Volume"] /= 5 * fine_ratio
+        df_1h["Stock Splits"] = 0.0
+        df_1h["Repaired?"] = False
+
+        def fake_history(ph, *args, **kwargs):
+            start = _pd.Timestamp(kwargs["start"]).tz_localize(self.tz)
+            end = _pd.Timestamp(kwargs["end"]).tz_localize(self.tz)
+            return df_1h[(df_1h.index >= start) & (df_1h.index < end)]
+
+        df_bad = df.copy()
+        dt = dates[8]
+        df_bad.loc[dt, ["Open", "High", "Low", "Close", "Adj Close", "Volume"]] = -1.0
+        ph = PriceHistory(None, "TEST.TW", self.tz, session=object())
+        with mock.patch.object(PriceHistory, "history", fake_history):
+            repaired = ph._reconstruct_intervals_batch(df_bad, "1d", False)
+        return df.loc[dt], repaired.loc[dt]
+
+    def _check(self, correct, repaired):
+        self.assertTrue(repaired["Repaired?"])
+        for c in ["Open", "High", "Low", "Close", "Adj Close", "Volume"]:
+            self.assertAlmostEqual(repaired[c] / correct[c], 1.0, places=3, msg=c)
+
+    def test_1h_not_split_adjusted(self):
+        for split in [1.025, 1.1, 2.9827947, 4.0]:
+            with self.subTest(split=split):
+                self._check(*self._repair(split, fine_ratio=split))
+
+    def test_1h_already_split_adjusted(self):
+        for split in [1.025, 1.1, 2.9827947, 4.0]:
+            with self.subTest(split=split):
+                self._check(*self._repair(split, fine_ratio=1.0))
+
+
 class TestRepairMultidayResample(unittest.TestCase):
     # Offline: repair of multi-day intervals fetches 1d then resamples.
     tz = "America/New_York"

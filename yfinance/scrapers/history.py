@@ -1240,7 +1240,18 @@ class PriceHistory:
                 ratios = x
 
             ratio = np.average(ratios, weights=weights)
-            if abs(ratio -1) < 0.1:
+
+            # Finer-grained prices may lack the adjustment for later stock splits. Use the
+            # exact split, because small splits (e.g. 1.1) are lost in the rounding below.
+            split_ratio = 1.0
+            if "Stock Splits" in df:
+                splits = df.loc[df.index > df_block.index[-1], "Stock Splits"]
+                split_ratio = 1.0 / splits[splits > 0].prod()
+            if abs(ratio / split_ratio - 1) < min(0.1, abs(ratio - 1)):
+                df_new[price_cols] *= split_ratio
+                df_new["Volume"] /= split_ratio
+                ratio = 1
+            elif abs(ratio -1) < 0.1:
                 ratio = 1
             else:
                 # A 100x mismatch is most likely currency unit mismatch.
