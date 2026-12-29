@@ -125,7 +125,7 @@ class TestPriceRepairAssumptions(unittest.TestCase):
             weekly = history._resample(daily, '1d', '1wk', 'ytd')
 
         expected = _pd.DataFrame({
-            'Open': [1.0, 3.0], 'Low': [1.0, 3.0], 'High': [4.0, 6.0],
+            'Open': [1.0, 3.0], 'High': [4.0, 6.0], 'Low': [1.0, 3.0],
             'Close': [3.0, 5.0], 'Volume': [30, 120],
         }, index=_pd.date_range('2026-03-05', periods=2, freq='7D', tz=tz, name='Date'))
         _pd.testing.assert_frame_equal(weekly, expected)
