@@ -286,7 +286,7 @@ class TickerBase:
             return data.to_dict()
         return data
 
-    def get_sec_filings(self) -> dict:
+    def get_sec_filings(self) -> list:
         return self._quote.sec_filings
 
     def get_major_holders(self, as_dict=False):
