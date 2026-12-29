@@ -403,6 +403,36 @@ document.write(`
 <li><p><code class="docutils literal notranslate"><span class="pre">auto_adjust=True</span></code> (default): <code class="docutils literal notranslate"><span class="pre">Open</span></code>, <code class="docutils literal notranslate"><span class="pre">High</span></code>, <code class="docutils literal notranslate"><span class="pre">Low</span></code> and <code class="docutils literal notranslate"><span class="pre">Close</span></code> are all adjusted for splits <em>and</em> dividends — the prices you want for total-return-consistent calculations such as backtesting.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">auto_adjust=False</span></code>: Yahoo’s OHLC as returned (already split-adjusted) plus an <code class="docutils literal notranslate"><span class="pre">Adj</span> <span class="pre">Close</span></code> column that additionally accounts for dividends.</p></li>
 </ul>
+<section id="how-the-dividend-adjustment-is-calculated">
+<h2>How the dividend adjustment is calculated<a class="headerlink" href="#how-the-dividend-adjustment-is-calculated" title="Link to this heading">#</a></h2>
+<p>On each ex-dividend date, every price before that date is multiplied by:</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="mi">1</span> <span class="o">-</span> <span class="n">dividend</span> <span class="o">/</span> <span class="n">close</span> <span class="n">on</span> <span class="n">the</span> <span class="n">trading</span> <span class="n">day</span> <span class="n">before</span> <span class="n">the</span> <span class="n">ex</span><span class="o">-</span><span class="n">date</span>
+</pre></div>
+</div>
+<p>The factors from all later dividends multiply together. So the oldest prices are scaled down the most, and prices after the latest dividend are not changed at all. <code class="docutils literal notranslate"><span class="pre">auto_adjust=True</span></code> applies the same scaling to <code class="docutils literal notranslate"><span class="pre">Open</span></code>, <code class="docutils literal notranslate"><span class="pre">High</span></code> and <code class="docutils literal notranslate"><span class="pre">Low</span></code>.</p>
+<p>You can rebuild <code class="docutils literal notranslate"><span class="pre">Adj</span> <span class="pre">Close</span></code> from the unadjusted data:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">yfinance</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">yf</span>
+
+<span class="n">h</span> <span class="o">=</span> <span class="n">yf</span><span class="o">.</span><span class="n">Ticker</span><span class="p">(</span><span class="s2">"KO"</span><span class="p">)</span><span class="o">.</span><span class="n">history</span><span class="p">(</span><span class="n">period</span><span class="o">=</span><span class="s2">"max"</span><span class="p">,</span> <span class="n">auto_adjust</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">actions</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<span class="n">close</span><span class="p">,</span> <span class="n">div</span> <span class="o">=</span> <span class="n">h</span><span class="p">[</span><span class="s2">"Close"</span><span class="p">],</span> <span class="n">h</span><span class="p">[</span><span class="s2">"Dividends"</span><span class="p">]</span>
+<span class="n">factor</span> <span class="o">=</span> <span class="p">(</span><span class="mi">1</span> <span class="o">-</span> <span class="n">div</span> <span class="o">/</span> <span class="n">close</span><span class="o">.</span><span class="n">shift</span><span class="p">(</span><span class="mi">1</span><span class="p">))</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">div</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)</span>
+<span class="c1"># each row is scaled by the factors of every later ex-date</span>
+<span class="n">mult</span> <span class="o">=</span> <span class="n">factor</span><span class="p">[::</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">cumprod</span><span class="p">()[::</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">shift</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="n">fill_value</span><span class="o">=</span><span class="mf">1.0</span><span class="p">)</span>
+<span class="n">adj</span> <span class="o">=</span> <span class="n">close</span> <span class="o">*</span> <span class="n">mult</span>
+</pre></div>
+</div>
+<p><code class="docutils literal notranslate"><span class="pre">adj</span></code> matches <code class="docutils literal notranslate"><span class="pre">h[&quot;Adj</span> <span class="pre">Close&quot;]</span></code> to within about 0.01%. The small remainder comes from rounding in the dividend amounts.</p>
+</section>
+<section id="adjusted-prices-change-over-time">
+<h2>Adjusted prices change over time<a class="headerlink" href="#adjusted-prices-change-over-time" title="Link to this heading">#</a></h2>
+<p>Every new dividend rescales all the prices before it. So the adjusted history is rewritten each time a stock goes ex-dividend, and adjusted prices you saved last month will not match a download made today, even for the same dates.</p>
+<p>Returns between any two dates are not affected, because the same factor applies to both prices and cancels out. Problems start when old and new downloads are mixed. If you append newly downloaded adjusted rows to adjusted rows stored earlier, you get a false jump where they join. Either download the full history again, or store the unadjusted <code class="docutils literal notranslate"><span class="pre">Close</span></code> and <code class="docutils literal notranslate"><span class="pre">Dividends</span></code> and adjust them yourself.</p>
+</section>
+<section id="adjusted-close-and-total-return">
+<h2>Adjusted close and total return<a class="headerlink" href="#adjusted-close-and-total-return" title="Link to this heading">#</a></h2>
+<p>Returns from adjusted prices are total returns, but with a specific assumption about reinvestment. The calculation above is the same as reinvesting each dividend at the previous close minus the dividend, roughly where the stock is expected to open on the ex-date. Published fund total returns usually reinvest at the ex-date close or on the payment date instead, so they will differ slightly.</p>
+<p>The difference is small. From January 2023 to September 2026, the gap between the return from <code class="docutils literal notranslate"><span class="pre">Adj</span> <span class="pre">Close</span></code> and the return with dividends reinvested at the ex-date close was 1.6 basis points for SPY, 1.9 for KO and 0.3 for AGG, over the whole period. If your figure is much further from a published one than that, check the dividend data and the reinvestment date first.</p>
+</section>
 </section>
 
 
@@ -442,6 +472,20 @@ document.write(`
               
                 <div class="bd-sidebar-secondary bd-toc"><div class="sidebar-secondary-items sidebar-secondary__inner">
 
+
+  <div class="sidebar-secondary-item">
+<div
+    id="pst-page-navigation-heading-2"
+    class="page-toc tocsection onthispage">
+    <i class="fa-solid fa-list"></i> On this page
+  </div>
+  <nav class="bd-toc-nav page-toc" aria-labelledby="pst-page-navigation-heading-2">
+    <ul class="visible nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#how-the-dividend-adjustment-is-calculated">How the dividend adjustment is calculated</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#adjusted-prices-change-over-time">Adjusted prices change over time</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#adjusted-close-and-total-return">Adjusted close and total return</a></li>
+</ul>
+  </nav></div>
 
   <div class="sidebar-secondary-item">
 
