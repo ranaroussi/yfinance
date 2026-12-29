@@ -897,13 +897,14 @@ class PriceHistory:
             resample_period = 'MS'
         elif target_interval == '3mo':
             if period == 'ytd':
-                align_month = 'JAN'
+                align_month = 1
             elif period == 'max' and not df.empty:
                 # Yahoo anchors 'max' quarters on the first month of data
-                align_month = df.index[0].strftime('%b').upper()
+                align_month = df.index[0].month
             else:
-                align_month = _datetime.datetime.now().strftime('%b').upper()
-            resample_period = f"QS-{align_month}"
+                align_month = _datetime.datetime.now().month
+            # %b is locale-dependent, but pandas expects English month abbreviations.
+            resample_period = pd.offsets.QuarterBegin(startingMonth=align_month)
         elif target_interval == '1d':
             resample_period = '1D'
         else:
