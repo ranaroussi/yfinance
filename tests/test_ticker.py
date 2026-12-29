@@ -19,7 +19,9 @@ from yfinance.config import YfConfig
 from yfinance.data import YfData
 
 import json
+import time
 import unittest
+import pytest
 from unittest.mock import patch, MagicMock
 from typing import Union, Any, get_args, get_origin
 from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
@@ -92,6 +94,7 @@ class TestTicker(unittest.TestCase):
     def tearDown(self):
         YfConfig.debug.hide_exceptions = True
 
+    @pytest.mark.network
     def test_getTz(self):
         tkrs = ["IMP.JO", "BHG.JO", "SSW.JO", "BP.L", "INTC"]
         for tkr in tkrs:
@@ -104,6 +107,7 @@ class TestTicker(unittest.TestCase):
 
             self.assertIsNotNone(tz)
 
+    @pytest.mark.network
     def test_badTicker(self):
         # Check yfinance doesn't die when ticker delisted
 
@@ -142,6 +146,7 @@ class TestTicker(unittest.TestCase):
         dat.get_splits(period="1y")
         dat.get_capital_gains(period="1y")
 
+    @pytest.mark.network
     def test_invalid_period(self):
         tkr = 'VALE'
         dat = yf.Ticker(tkr, session=self.session)
@@ -151,6 +156,7 @@ class TestTicker(unittest.TestCase):
         with self.assertRaises(YFInvalidPeriodError):
             dat.history(period="2mos", interval="1d")
 
+    @pytest.mark.network
     def test_valid_custom_periods(self):
         valid_periods = [
             # Yahoo provided periods
@@ -213,6 +219,7 @@ class TestTicker(unittest.TestCase):
     #     with self.assertRaises(YFPricesMissingError):
     #         dat.history(period="5d", interval="1m")
 
+    @pytest.mark.network
     def test_ticker_missing(self):
         tkr = 'ATVI'
         dat = yf.Ticker(tkr, session=self.session)
@@ -221,6 +228,7 @@ class TestTicker(unittest.TestCase):
             YfConfig.debug.hide_exceptions = False
             dat.history(period="3mo", interval="1d")
 
+    @pytest.mark.network
     def test_goodTicker(self):
         # that yfinance works when full api is called on same instance of ticker
 
@@ -243,6 +251,7 @@ class TestTicker(unittest.TestCase):
             for attribute_name, attribute_type in ticker_attributes:
                 assert_attribute_type(self, dat, attribute_name, attribute_type)
 
+    @pytest.mark.network
     def test_goodTicker_withProxy(self):
         tkr = "IBM"
         dat = yf.Ticker(tkr, session=self.session)
@@ -272,6 +281,7 @@ class TestTicker(unittest.TestCase):
         self.assertIn("Unknown MIC code: 'XXXX'", str(cm.exception))
 
 
+@pytest.mark.network
 class TestTickerHistory(unittest.TestCase):
     session = None
 
@@ -446,11 +456,13 @@ class TestTickerEarnings(unittest.TestCase):
     def tearDown(self):
         self.ticker = None
 
+    @pytest.mark.network
     def test_earnings_dates(self):
         data = self.ticker.earnings_dates
         self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
         self.assertFalse(data.empty, "data is empty")
 
+    @pytest.mark.network
     def test_earnings_dates_with_limit(self):
         # use ticker with lots of historic earnings
         ticker = yf.Ticker("IBM")
@@ -795,6 +807,7 @@ class TestTickerHolders(unittest.TestCase):
     def tearDown(self):
         self.ticker = None
 
+    @pytest.mark.network
     def test_major_holders(self):
         data = self.ticker.major_holders
         self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
@@ -803,6 +816,7 @@ class TestTickerHolders(unittest.TestCase):
         data_cached = self.ticker.major_holders
         self.assertIs(data, data_cached, "data not cached")
 
+    @pytest.mark.network
     def test_institutional_holders(self):
         data = self.ticker.institutional_holders
         self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
@@ -811,6 +825,7 @@ class TestTickerHolders(unittest.TestCase):
         data_cached = self.ticker.institutional_holders
         self.assertIs(data, data_cached, "data not cached")
 
+    @pytest.mark.network
     def test_mutualfund_holders(self):
         data = self.ticker.mutualfund_holders
         self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
@@ -819,6 +834,7 @@ class TestTickerHolders(unittest.TestCase):
         data_cached = self.ticker.mutualfund_holders
         self.assertIs(data, data_cached, "data not cached")
 
+    @pytest.mark.network
     def test_insider_transactions(self):
         data = self.ticker.insider_transactions
         self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
@@ -827,6 +843,7 @@ class TestTickerHolders(unittest.TestCase):
         data_cached = self.ticker.insider_transactions
         self.assertIs(data, data_cached, "data not cached")
 
+    @pytest.mark.network
     def test_insider_purchases(self):
         data = self.ticker.insider_purchases
         self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
@@ -835,6 +852,7 @@ class TestTickerHolders(unittest.TestCase):
         data_cached = self.ticker.insider_purchases
         self.assertIs(data, data_cached, "data not cached")
 
+    @pytest.mark.network
     def test_insider_roster_holders(self):
         data = self.ticker.insider_roster_holders
         self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
@@ -876,6 +894,7 @@ class TestTickerMiscFinancials(unittest.TestCase):
     def tearDown(self):
         self.ticker = None
 
+    @pytest.mark.network
     def test_isin(self):
         data = self.ticker.isin
         self.assertIsInstance(data, str, "data has wrong type")
@@ -884,16 +903,19 @@ class TestTickerMiscFinancials(unittest.TestCase):
         data_cached = self.ticker.isin
         self.assertIs(data, data_cached, "data not cached")
 
+    @pytest.mark.network
     def test_options(self):
         data = self.ticker.options
         self.assertIsInstance(data, tuple, "data has wrong type")
         self.assertTrue(len(data) > 1, "data is empty")
 
+    @pytest.mark.network
     def test_shares_full(self):
         data = self.ticker.get_shares_full()
         self.assertIsInstance(data, pd.Series, "data has wrong type")
         self.assertFalse(data.empty, "data is empty")
 
+    @pytest.mark.network
     def test_income_statement(self):
         expected_keys = ["Total Revenue", "Basic EPS"]
         expected_periods_days = 365
@@ -923,6 +945,7 @@ class TestTickerMiscFinancials(unittest.TestCase):
         data = self.ticker.get_income_stmt(as_dict=True)
         self.assertIsInstance(data, dict, "data has wrong type")
 
+    @pytest.mark.network
     def test_quarterly_income_statement(self):
         expected_keys = ["Total Revenue", "Basic EPS"]
         expected_periods_days = 365//4
@@ -952,6 +975,7 @@ class TestTickerMiscFinancials(unittest.TestCase):
         data = self.ticker.get_income_stmt(as_dict=True)
         self.assertIsInstance(data, dict, "data has wrong type")
 
+    @pytest.mark.network
     def test_ttm_income_statement(self):
         expected_keys = ["Total Revenue", "Pretax Income", "Normalized EBITDA"]
 
@@ -1220,6 +1244,7 @@ class TestTickerMiscFinancials(unittest.TestCase):
         self.assertFalse(data.fundamentals_use_chunked,
             "flag must revert when chunked fallback also fails")
 
+    @pytest.mark.network
     def test_balance_sheet(self):
         expected_keys = ["Total Assets", "Net PPE"]
         expected_periods_days = 365
@@ -1249,6 +1274,7 @@ class TestTickerMiscFinancials(unittest.TestCase):
         data = self.ticker.get_balance_sheet(as_dict=True)
         self.assertIsInstance(data, dict, "data has wrong type")
 
+    @pytest.mark.network
     def test_quarterly_balance_sheet(self):
         expected_keys = ["Total Assets", "Net PPE"]
         expected_periods_days = 365//4
@@ -1278,6 +1304,7 @@ class TestTickerMiscFinancials(unittest.TestCase):
         data = self.ticker.get_balance_sheet(as_dict=True, freq="quarterly")
         self.assertIsInstance(data, dict, "data has wrong type")
 
+    @pytest.mark.network
     def test_cash_flow(self):
         expected_keys = ["Operating Cash Flow", "Net PPE Purchase And Sale"]
         expected_periods_days = 365
@@ -1307,6 +1334,7 @@ class TestTickerMiscFinancials(unittest.TestCase):
         data = self.ticker.get_cashflow(as_dict=True)
         self.assertIsInstance(data, dict, "data has wrong type")
 
+    @pytest.mark.network
     def test_quarterly_cash_flow(self):
         expected_keys = ["Operating Cash Flow", "Net PPE Purchase And Sale"]
         expected_periods_days = 365//4
@@ -1336,6 +1364,7 @@ class TestTickerMiscFinancials(unittest.TestCase):
         data = self.ticker.get_cashflow(as_dict=True)
         self.assertIsInstance(data, dict, "data has wrong type")
 
+    @pytest.mark.network
     def test_ttm_cash_flow(self):
         expected_keys = ["Operating Cash Flow", "Net PPE Purchase And Sale"]
 
@@ -1364,6 +1393,7 @@ class TestTickerMiscFinancials(unittest.TestCase):
         data = self.ticker.get_cashflow(as_dict=True, freq='trailing')
         self.assertIsInstance(data, dict, "data has wrong type")
 
+    @pytest.mark.network
     def test_income_alt_names(self):
         i1 = self.ticker.income_stmt
         i2 = self.ticker.incomestmt
@@ -1401,6 +1431,7 @@ class TestTickerMiscFinancials(unittest.TestCase):
         i3 = self.ticker.get_financials(freq="trailing")
         self.assertTrue(i1.equals(i3))
 
+    @pytest.mark.network
     def test_balance_sheet_alt_names(self):
         i1 = self.ticker.balance_sheet
         i2 = self.ticker.balancesheet
@@ -1418,6 +1449,7 @@ class TestTickerMiscFinancials(unittest.TestCase):
         i2 = self.ticker.get_balancesheet(freq="quarterly")
         self.assertTrue(i1.equals(i2))
 
+    @pytest.mark.network
     def test_cash_flow_alt_names(self):
         i1 = self.ticker.cash_flow
         i2 = self.ticker.cashflow
@@ -1446,6 +1478,7 @@ class TestTickerMiscFinancials(unittest.TestCase):
     def test_bad_freq_value_raises_exception(self):
         self.assertRaises(ValueError, lambda: self.ticker.get_cashflow(freq="badarg"))
 
+    @pytest.mark.network
     def test_calendar(self):
         data = self.ticker.calendar
         self.assertIsInstance(data, dict, "data has wrong type")
@@ -1515,6 +1548,7 @@ class TestTickerAnalysts(unittest.TestCase):
         self.ticker = None
         self.ticker_no_analysts = None
 
+    @pytest.mark.network
     def test_recommendations(self):
         data = self.ticker.recommendations
         data_summary = self.ticker.recommendations_summary
@@ -1525,6 +1559,7 @@ class TestTickerAnalysts(unittest.TestCase):
         data_cached = self.ticker.recommendations
         self.assertIs(data, data_cached, "data not cached")
 
+    @pytest.mark.network
     def test_recommendations_summary(self):  # currently alias for recommendations
         data = self.ticker.recommendations_summary
         self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
@@ -1533,6 +1568,7 @@ class TestTickerAnalysts(unittest.TestCase):
         data_cached = self.ticker.recommendations_summary
         self.assertIs(data, data_cached, "data not cached")
 
+    @pytest.mark.network
     def test_upgrades_downgrades(self):
         data = self.ticker.upgrades_downgrades
         self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
@@ -1542,6 +1578,7 @@ class TestTickerAnalysts(unittest.TestCase):
         data_cached = self.ticker.upgrades_downgrades
         self.assertIs(data, data_cached, "data not cached")
 
+    @pytest.mark.network
     def test_top_analysts(self):
         data = self.ticker.top_analysts
         self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
@@ -1572,6 +1609,7 @@ class TestTickerAnalysts(unittest.TestCase):
         with patch.object(ticker._quote._data, "get_raw_json", return_value={"items": [], "total": 0}):
             self.assertTrue(ticker.top_analysts.empty)
 
+    @pytest.mark.network
     def test_analyst_price_targets(self):
         data = self.ticker.analyst_price_targets
         self.assertIsInstance(data, dict, "data has wrong type")
@@ -1579,6 +1617,7 @@ class TestTickerAnalysts(unittest.TestCase):
         data_cached = self.ticker.analyst_price_targets
         self.assertIs(data, data_cached, "data not cached")
 
+    @pytest.mark.network
     def test_earnings_estimate(self):
         data = self.ticker.earnings_estimate
         self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
@@ -1587,6 +1626,7 @@ class TestTickerAnalysts(unittest.TestCase):
         data_cached = self.ticker.earnings_estimate
         self.assertIs(data, data_cached, "data not cached")
 
+    @pytest.mark.network
     def test_revenue_estimate(self):
         data = self.ticker.revenue_estimate
         self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
@@ -1595,6 +1635,7 @@ class TestTickerAnalysts(unittest.TestCase):
         data_cached = self.ticker.revenue_estimate
         self.assertIs(data, data_cached, "data not cached")
 
+    @pytest.mark.network
     def test_earnings_history(self):
         data = self.ticker.earnings_history
         self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
@@ -1605,6 +1646,7 @@ class TestTickerAnalysts(unittest.TestCase):
         data_cached = self.ticker.earnings_history
         self.assertIs(data, data_cached, "data not cached")
 
+    @pytest.mark.network
     def test_eps_trend(self):
         data = self.ticker.eps_trend
         self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
@@ -1613,6 +1655,7 @@ class TestTickerAnalysts(unittest.TestCase):
         data_cached = self.ticker.eps_trend
         self.assertIs(data, data_cached, "data not cached")
 
+    @pytest.mark.network
     def test_growth_estimates(self):
         data = self.ticker.growth_estimates
         self.assertIsInstance(data, pd.DataFrame, "data has wrong type")
@@ -1621,6 +1664,7 @@ class TestTickerAnalysts(unittest.TestCase):
         data_cached = self.ticker.growth_estimates
         self.assertIs(data, data_cached, "data not cached")
 
+    @pytest.mark.network
     def test_no_analysts(self):
         attributes = [
             'recommendations',
@@ -1641,6 +1685,7 @@ class TestTickerAnalysts(unittest.TestCase):
             except Exception as e:
                 self.fail(f"Exception raised for attribute '{attribute}': {e}")
 
+    @pytest.mark.network
     def test_eps_methodology(self):
         getters = [
             self.ticker.get_earnings_estimate,
@@ -1720,11 +1765,13 @@ class TestTickerInfo(unittest.TestCase):
     def tearDown(self):
         self.ticker = None
 
+    @pytest.mark.network
     def test_fast_info(self):
         f = yf.Ticker("AAPL", session=self.session).fast_info
         for k in f:
             self.assertIsNotNone(f[k])
 
+    @pytest.mark.network
     def test_info(self):
         data = self.tickers[0].info
         self.assertIsInstance(data, dict, "data has wrong type")
@@ -1733,6 +1780,7 @@ class TestTickerInfo(unittest.TestCase):
             self.assertIn("symbol", data.keys(), f"Did not find expected key '{k}' in info dict")
         self.assertEqual(self.symbols[0], data["symbol"], "Wrong symbol value in info dict")
 
+    @pytest.mark.network
     def test_complementary_info(self):
         # This test is to check that we can successfully retrieve the trailing PEG ratio
 
@@ -1823,6 +1871,7 @@ class TestTickerInfo(unittest.TestCase):
             q._fetch_complementary()
         self.assertEqual(q._info["trailingPegRatio"], 1.23)
 
+    @pytest.mark.network
     def test_isin_info(self):
         isin_list = {"ES0137650018": True,
                      "does_not_exist": True,  # Nonexistent but doesn't raise an error
@@ -1842,6 +1891,7 @@ class TestTickerInfo(unittest.TestCase):
                 except Exception:
                     pass
             
+    @pytest.mark.network
     def test_empty_info(self):
         # Test issue 2343 (Empty result _fetch)
         data = self.tickers[10].info
@@ -1946,6 +1996,7 @@ class TestTickerInfo(unittest.TestCase):
     #                     else:
     #                         raise
 
+@pytest.mark.network
 class TestTickerFundsData(unittest.TestCase):
     session = None
 
@@ -2339,6 +2390,7 @@ if __name__ == '__main__':
     unittest.main()
 
 
+@unittest.skipUnless(hasattr(time, "tzset"), "time.tzset() is Unix-only")
 class TestCalendarTimezoneIndependence(unittest.TestCase):
     """calendarEvents dates must not depend on the server's local timezone.
 

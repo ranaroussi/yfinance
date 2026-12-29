@@ -4,6 +4,7 @@ from yfinance.scrapers.history import PriceHistory
 from yfinance.utils import _dts_in_same_interval
 
 import unittest
+import pytest
 from unittest import mock
 
 import os
@@ -25,6 +26,7 @@ class TestPriceRepairAssumptions(unittest.TestCase):
         if cls.session is not None:
             cls.session.close()
 
+    @pytest.mark.network
     def test_resampling(self):
         for tkr in ['GOOGL', 'GLEN.L', '2330.TW']:
             dat = yf.Ticker(tkr, session=self.session)
@@ -131,6 +133,7 @@ class TestPriceRepairAssumptions(unittest.TestCase):
         _pd.testing.assert_frame_equal(weekly, expected)
 
 
+@pytest.mark.network
 class TestPriceRepair(unittest.TestCase):
     session = None
 
