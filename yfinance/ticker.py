@@ -189,7 +189,7 @@ class Ticker(TickerBase):
         return self.get_corporate_actions()
 
     @property
-    def sec_filings(self) -> dict:
+    def sec_filings(self) -> list:
         return self.get_sec_filings()
 
     @property

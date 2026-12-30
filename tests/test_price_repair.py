@@ -4,6 +4,7 @@ from yfinance.scrapers.history import PriceHistory
 from yfinance.utils import _dts_in_same_interval
 
 import unittest
+import pytest
 from unittest import mock
 
 import os
@@ -25,6 +26,7 @@ class TestPriceRepairAssumptions(unittest.TestCase):
         if cls.session is not None:
             cls.session.close()
 
+    @pytest.mark.network
     def test_resampling(self):
         for tkr in ['GOOGL', 'GLEN.L', '2330.TW']:
             dat = yf.Ticker(tkr, session=self.session)
@@ -108,6 +110,28 @@ class TestPriceRepairAssumptions(unittest.TestCase):
                         print(dfr[['Open', 'Close', 'Volume']].iloc[-5:])
                         self.assertFalse(True)
 
+    def test_resample_quarterly_localized_months(self):
+        tz = 'America/New_York'
+        history = PriceHistory(data=None, ticker='TEST', tz=tz)
+        index = _pd.DatetimeIndex(['2020-02-03', '2020-03-02', '2020-04-01', '2020-05-01'], tz=tz)
+        daily = _pd.DataFrame({col: [1, 2, 4, 8] for col in ['Open', 'High', 'Low', 'Close', 'Volume']}, index=index)
+
+        # Simulate localized %b without changing the process locale.
+        with mock.patch.object(_pd.Timestamp, 'strftime', return_value='2月'), \
+                mock.patch('yfinance.scrapers.history._datetime') as clock:
+            now = clock.datetime.now.return_value
+            now.month = 3
+            now.strftime.return_value = '3月'
+            for period, labels, volume in [
+                ('max', ['2020-02-01', '2020-05-01'], [7, 8]),
+                ('ytd', ['2020-01-01', '2020-04-01'], [3, 12]),
+                (None, ['2019-12-01', '2020-03-01'], [1, 14]),
+            ]:
+                with self.subTest(period=period):
+                    bars = history._resample(daily, '1d', '3mo', period)
+                    self.assertTrue(bars.index.equals(_pd.DatetimeIndex(labels, tz=tz)))
+                    self.assertEqual(bars['Volume'].tolist(), volume)
+
     def test_resample_weekly_ytd_uses_local_january_first(self):
         tz = 'America/New_York'
         history = PriceHistory(data=None, ticker='TEST', tz=tz)
@@ -131,6 +155,7 @@ class TestPriceRepairAssumptions(unittest.TestCase):
         _pd.testing.assert_frame_equal(weekly, expected)
 
 
+@pytest.mark.network
 class TestPriceRepair(unittest.TestCase):
     session = None
 

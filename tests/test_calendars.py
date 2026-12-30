@@ -1,11 +1,14 @@
 from datetime import datetime, timedelta, timezone
 import unittest
 
+import pytest
+
 import pandas as pd
 
 from tests.context import yfinance as yf, session_gbl
 
 
+@pytest.mark.network
 class TestCalendars(unittest.TestCase):
     def setUp(self):
         self.calendars = yf.Calendars(session=session_gbl)

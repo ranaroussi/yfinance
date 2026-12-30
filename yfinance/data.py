@@ -27,6 +27,25 @@ def _is_transient_error(exception):
     }
     return error_type_name in transient_error_types
 
+
+def _is_empty_response(response):
+    """Empty 200 body (Yahoo throttling); retryable."""
+    return response.status_code == 200 and not response.content
+
+
+def _request_with_retries(request_method, request_args):
+    for attempt in range(YfConfig.network.retries):
+        try:
+            response = request_method(**request_args)
+            if not _is_empty_response(response):
+                return response
+        except Exception as e:
+            if not _is_transient_error(e):
+                raise
+        _time.sleep(2 ** attempt)
+    return request_method(**request_args)
+
+
 cache_maxsize = 64
 
 # Default for the public YfData methods only. Internal helpers take the
@@ -477,15 +496,7 @@ class YfData(metaclass=SingletonMeta):
         if headers:
             request_args['headers'] = {**request_args.get('headers', {}), **headers}
 
-        for attempt in range(YfConfig.network.retries + 1):
-            try:
-                response = request_method(**request_args)
-                break
-            except Exception as e:
-                if _is_transient_error(e) and attempt < YfConfig.network.retries:
-                    _time.sleep(2 ** attempt)
-                else:
-                    raise
+        response = _request_with_retries(request_method, request_args)
         utils.get_yf_logger().debug(f'response code={response.status_code}')
         if response.status_code >= 400:
             # Retry with other cookie strategy
@@ -505,7 +516,7 @@ class YfData(metaclass=SingletonMeta):
                 del request_args['params']['crumb']
             if crumb is not None:
                 request_args['params']['crumb'] = crumb
-            response = request_method(**request_args)
+            response = _request_with_retries(request_method, request_args)
             utils.get_yf_logger().debug(f'response code={response.status_code}')
 
             # Raise exception if rate limited
