@@ -601,15 +601,19 @@ class TickerBase:
                 raise
             logger.error(f"{self.ticker}: Yahoo web request for share count failed")
             return None
-        try:
-            fail = json_data["finance"]["error"]["code"] == "Bad Request"
-        except KeyError:
-            fail = False
-        if fail:
-            if not YfConfig.debug.hide_exceptions:
-                raise requests.exceptions.HTTPError("Yahoo web request for share count returned 'Bad Request'")
-            logger.error(f"{self.ticker}: Yahoo web request for share count failed")
-            return None
+        error_code = None
+        if isinstance(json_data, dict):
+            for section in ("finance", "timeseries"):
+                payload = json_data.get(section)
+                error = payload.get("error") if isinstance(payload, dict) else None
+                if isinstance(error, dict) and error.get("code") is not None:
+                    error_code = error.get("code")
+                    break
+        if error_code is not None:
+            if YfConfig.debug.hide_exceptions:
+                logger.error(f"{self.ticker}: Yahoo web request for share count failed")
+                return None
+            raise requests.exceptions.HTTPError(f"Yahoo web request for share count returned '{error_code}'")
 
         shares_data = json_data["timeseries"]["result"]
         if "shares_out" not in shares_data[0]:
