@@ -895,6 +895,76 @@ class TestPriceRepair(unittest.TestCase):
             raise
 
 
+class TestDailyAdjCloseGaps(unittest.TestCase):
+    def setUp(self):
+        self.ph = PriceHistory(None, 'TEST', 'UTC', session=object())
+        self.ph._history_metadata = {'currency': 'USD'}
+
+    def _load(self, name):
+        path = os.path.join(os.path.dirname(__file__), 'data', name + '.csv')
+        df = _pd.read_csv(path, index_col=0)
+        df.index = _pd.to_datetime(df.index, utc=True)
+        return df
+
+    def _repair(self, df):
+        before = df.copy()
+        result = self.ph._fix_bad_div_adjust(df, '1d', False, 'USD')
+        _pd.testing.assert_frame_equal(df, before)
+        return result
+
+    def test_both_sides_of_ex_date(self):
+        good = self._load('CALM-1d-no-bad-divs').loc['2024-01-25':'2024-02-01']
+        for missing in (_np.nan, 0.0):
+            with self.subTest(missing=missing):
+                df = good.copy()
+                df['Repaired?'] = False
+                df.loc[df.index[0], 'Repaired?'] = True
+                # Last session before the dividend and the ex-date itself.
+                df.loc[df.index[2:4], 'Adj Close'] = missing
+                result = self._repair(df)
+                _pd.testing.assert_frame_equal(result[good.columns], good, rtol=1e-6)
+                self.assertEqual(result['Repaired?'].tolist(), [True, False, True, True, False, False])
+
+    def test_no_dividend(self):
+        good = self._load('CALM-1d-no-bad-divs').loc['2024-01-31':'2024-02-01']
+        df = good.copy()
+        df.loc[df.index[0], 'Adj Close'] = _np.nan
+        _np.testing.assert_allclose(self._repair(df)['Adj Close'], good['Adj Close'], rtol=1e-6)
+
+    def test_no_factor_in_period(self):
+        good = self._load('CALM-1d-no-bad-divs').loc['2024-01-25':'2024-02-01']
+        for gaps in (slice(0, 3), slice(3, 6)):
+            with self.subTest(gaps=gaps):
+                df = good.copy()
+                df.loc[df.index[gaps], 'Adj Close'] = _np.nan
+                result = self._repair(df)
+                _pd.testing.assert_series_equal(result['Adj Close'], df['Adj Close'])
+                self.assertFalse(result['Repaired?'].any())
+
+    def test_capital_gain_starts_new_period(self):
+        good = self._load('CALM-1d-no-bad-divs').loc['2024-01-25':'2024-02-01']
+        good['Capital Gains'] = good['Dividends']
+        good['Dividends'] = 0.0
+        df = good.copy()
+        df.loc[df.index[2:4], 'Adj Close'] = _np.nan
+        _np.testing.assert_allclose(self._repair(df)['Adj Close'], good['Adj Close'], rtol=1e-6)
+
+    def test_missing_period_and_wrong_dividend_units(self):
+        df = self._load('CALM-1d-no-bad-divs').loc['2024-01-25':'2024-01-30'].copy()
+        df.loc[df.index[-1], 'Adj Close'] = _np.nan
+        df['Dividends'] *= 100
+        result = self._repair(df)
+        self.assertAlmostEqual(result['Dividends'].iloc[-1], 0.116)
+        _pd.testing.assert_series_equal(result['Adj Close'], df['Adj Close'])
+
+    def test_genuine_missing_dividend_adjustment(self):
+        df = self._load('8TRA-DE-1d-missing-div-adjust')
+        good = self._load('8TRA-DE-1d-missing-div-adjust-fixed')
+        df.loc[df.index[1], 'Adj Close'] = _np.nan
+        result = self._repair(df)
+        _np.testing.assert_allclose(result['Adj Close'], good['Adj Close'], rtol=1e-6)
+
+
 class TestDividendsConvertFx(unittest.TestCase):
     def test_dividends_convert_fx_to_usd(self):
         # Yahoo FX ticker "XXX=X" = units of XXX per 1 USD.
