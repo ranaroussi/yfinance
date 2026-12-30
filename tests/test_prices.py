@@ -731,6 +731,41 @@ class TestPriceHistoryOffline(unittest.TestCase):
                 PriceHistory(data, ticker, tz).history(start=start)
             self.assertEqual(data.get.call_args.kwargs["params"]["period1"], 0)
 
+    def test_events_have_same_dates_as_prices(self):
+        # Yahoo stamps events at market open, e.g. 09:00 in Paris, but daily
+        # prices are indexed at midnight.
+        ts = _pd.date_range("2024-01-02 09:00", periods=4, freq="1D", tz="Europe/Paris")
+        epochs = [int(t.timestamp()) for t in ts]
+        n = len(ts)
+        chart = {"chart": {"result": [{
+            "meta": {"currency": "EUR", "symbol": "TEST.PA", "instrumentType": "ETF",
+                     "exchangeTimezoneName": "Europe/Paris", "validRanges": ["1d", "5d", "max"]},
+            "timestamp": epochs,
+            "events": {
+                "dividends": {"a": {"amount": 1.5, "date": epochs[1]}},
+                "splits": {"b": {"date": epochs[2], "numerator": 2, "denominator": 1}},
+                "capitalGains": {"c": {"amount": 0.5, "date": epochs[3]}},
+            },
+            "indicators": {"quote": [{"open": [100.0] * n, "high": [101.0] * n,
+                                      "low": [99.0] * n, "close": [100.5] * n,
+                                      "volume": [1000] * n}],
+                           "adjclose": [{"adjclose": [100.5] * n}]},
+        }], "error": None}}
+        response = mock.MagicMock(text="")
+        response.json.return_value = chart
+        data = mock.MagicMock()
+        data.get.return_value = response
+        data.cache_get.return_value = response
+
+        ph = PriceHistory(data, "TEST.PA", "Europe/Paris")
+        prices = ph.history(period="max")
+        for name, events, i in (("dividends", ph.get_dividends(), 1),
+                                ("splits", ph.get_splits(), 2),
+                                ("capital gains", ph.get_capital_gains(), 3)):
+            with self.subTest(name):
+                self.assertEqual(list(events.index), [prices.index[i]])
+                self.assertEqual(events.index.name, "Date")
+
 
 if __name__ == '__main__':
     unittest.main()
