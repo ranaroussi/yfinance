@@ -1,6 +1,83 @@
 Change Log
 ===========
 
+1.9.0
+-----
+Features:
+- Restore Ticker.earnings #3071 @dokson
+- Add Ticker.corporate_actions #3073 @dokson
+- calendar: add 'Is Earnings Date Estimate' #3074 @dokson
+Fixes:
+- fix(options): retry fetching expirations on missing date (#469) #2968 @dwaddle
+- Fix Market status open/close parsing on Python <3.11 and gmtoffset units #3039 @hakarrr
+- Fix fast_info.market_cap 100x too big for GBp, ZAc and ILA prices #3047 @jayhemnani9910
+- Serialize numeric screener operands as native JSON numbers #3050 @jackiectl2
+- Accept a tuple or set of symbols in Tickers #3055 @jjohnnystwsss
+- Fix DeprecationWarnings hidden from users by adding stacklevel=2 #3056 @alibakanoglu-rgb
+- Keep the JSON cookie in its own cache row #3066 @JonathaCosta10
+- Tz and ISIN caches: check for the key before storing #3067 @JonathaCosta10
+Fixes - calendar / earnings / analysis:
+- Fix calendar bounds at Unix epoch zero #3038 @jackiectl2
+- Fix calendar Dividend/Ex-Dividend/Earnings dates shifting with server timezone #3040 @hakarrr
+- Request only limit rows in get_earnings_dates() #3043 @terry9046
+- Convert insider roster Position Indirect Date to datetime #3051 @wavebyrd
+Fixes - prices:
+- Sum Capital Gains when merging Yahoo's separate live row #3035 @wavebyrd
+- Drop empty 30m bins when resampling from 15m #3053 @jjohnnystwsss
+- Accept numpy integers and numpy.datetime64 as start/end #3054 @jjohnnystwsss
+- Align 30m bars with the session open #3096 @FaustoS88
+- Start repaired ytd weekly bars on Jan 1st's weekday on pandas 3 #3080 (not merged because I duplicated in b7de9bb) @wavebyrd
+Fixes - async:
+- Make AsyncWebSocket reconnect after the connection drops #3048 @terry9046
+- Restart the AsyncWebSocket heartbeat after reconnecting #3064 @wavebyrd
+Maintenance
+- chore: remove unused cache dummies #3032 @duriantaco
+- Store cached cookie as JSON instead of pickle
+- #3030 Keep the JSON cookie in its own cache row #3066 @JonathaCosta10
+- perf(history): avoid full-range pandas freq validation on indexes with gaps (#3049) #3052 @dwaddle
+
+
+1.8.0
+-----
+Feature
+- Price repair: fix split-like level shift that has no matching split, using 1h data #2990 @Shawn-Kim96
+- Analysis: add 'methodology' arg to select GAAP or Normalized EPS #2999 @louis75aubin-prog
+- Tickers: add info and calendar, fetched in parallel #3015 @louis75aubin-prog
+- Let ticker lookups recover after a bad response #3029 @idpfaff
+Fixes
+- fix: set freq on daily/weekly/monthly/quarterly price history #2962 @LeonxLJX
+- Treat "1h" as intraday in safe_merge_dfs #2980 @WatchTree-19
+- Rescale the live row by the detected unit factor for KWF #2979 @WatchTree-19
+- Use the dividend currency's FX ticker when converting to USD #2981 @WatchTree-19
+- Cache earnings dates by limit and offset #2983 @WatchTree-19
+- Support 60m in price reconstruction like 1h #2984 @WatchTree-19
+- fix: keep calendar caches consistent after failed requests #2988 @monody0007
+- Anchor 1wk/1mo/3mo index freq on Yahoo's bar labels #2985 @WatchTree-19
+- Keep earnings dates on their rows after dropping undated rows #2982 @WatchTree-19
+- Shift a start/end date forward when midnight falls in a DST gap #3001 @spicysharkco
+- Round only price columns when rounding=True #3000 @wavebyrd
+- Cache get_news results per count and tab #3003 @wavebyrd
+- Fix dividends/splits/capital_gains returning None instead of empty Series on price fetch failure #2977 @heykav
+- Keep merged dividends when intraday splits are out of range #3005 @wavebyrd
+- fix: keep weekly live bars inside their calendar week #3013 @jackiectl2
+- Send count as size when screen() switches predefined query to the offset API #3006 @wavebyrd
+- fix: replace deprecated inplace=True with assignment to eliminate Pandas4Warning (#3009) #3020 @dwaddle
+- Honour download(threads=N) concurrency cap #3019 @louis75aubin-prog
+- Fix get_news() returning empty list: use Yahoo's news GraphQL API (#3004) #3018 @ mehdyhaghy
+- Pass tz and session to FX PriceHistory in dividend conversion #3028 @ryanduguid
+Maintenance
+- perf: optimize option_chain namedtuple creation and add type hints #2965 @dwaddle
+- Drop the multitasking dependency #3026 @louis75aubin-prog
+
+1.7.0
+-----
+Features / improvements:
+- Make history_metadata lazy-load 'tradingPeriods' #2922
+Fixes
+- Improve robustness of YfData when behind a SOCKS5 proxy #2953
+Price repair:
+- Fix bug in volume-validation of stock-split-repair #2958
+
 1.6.0
 -----
 Features / improvements
