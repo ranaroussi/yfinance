@@ -32,9 +32,9 @@ from ._http import requests, new_session
 
 from . import utils, cache
 from .const import _MIC_TO_YAHOO_SUFFIX, _SENTINEL_
-from .data import YfData
+from .data import YfData, _decode_json
 from .config import YfConfig
-from .exceptions import YFDataException, YFEarningsDateMissing, YFRateLimitError
+from .exceptions import YFEarningsDateMissing, YFRateLimitError
 from .live import WebSocket
 from .scrapers.analysis import Analysis
 from .scrapers.fundamentals import Fundamentals
@@ -734,16 +734,9 @@ class TickerBase:
                 "query": _NEWS_GRAPHQL_QUERY_,
                 "variables": {**variables, "mlRecsFirst": count - len(news), "after": after},
             }
-            data = self._data.post(_NEWS_GRAPHQL_URL_, body=body, headers=headers)
-            if data is None or "Will be right back" in data.text:
-                raise YFDataException("*** YAHOO! FINANCE IS CURRENTLY DOWN! ***")
-            try:
-                data = data.json()
-            except _json.JSONDecodeError:
-                if not YfConfig.debug.hide_exceptions:
-                    raise
-                logger.error(f"{self.ticker}: Failed to retrieve the news and received faulty response instead.")
-                data = {}
+            response = self._data.post(_NEWS_GRAPHQL_URL_, body=body, headers=headers)
+            data = _decode_json(response, logger, self.ticker,
+                                "Failed to retrieve the news and received faulty response instead.")
 
             stream = ((data.get("data") or {}).get("lightyearList") or {}).get("main") or {}
             edges = stream.get("edges") or []
