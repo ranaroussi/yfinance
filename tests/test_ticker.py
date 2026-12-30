@@ -1765,6 +1765,18 @@ class TestTickerInfo(unittest.TestCase):
     def tearDown(self):
         self.ticker = None
 
+    def test_fast_info_missing_data_does_not_fetch_info(self):
+        ticker = self.tickers[0]
+        fast_info = ticker.fast_info
+        with patch.object(ticker, "get_info") as get_info, \
+                patch.object(ticker, "get_shares_full", return_value=None), \
+                patch.object(ticker, "history", return_value=pd.DataFrame()), \
+                patch.object(fast_info, "_get_1y_prices", return_value=pd.DataFrame()):
+            self.assertIsNone(fast_info["previousClose"])
+            self.assertIsNone(fast_info["regularMarketPreviousClose"])
+            self.assertIsNone(fast_info["marketCap"])
+            get_info.assert_not_called()
+
     @pytest.mark.network
     def test_fast_info(self):
         f = yf.Ticker("AAPL", session=self.session).fast_info
