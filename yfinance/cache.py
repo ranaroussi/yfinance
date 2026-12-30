@@ -16,6 +16,35 @@ _DEFAULT_CACHE_DIR = _os.path.join(_ad.user_cache_dir(), "py-yfinance")
 _cache_init_lock = Lock()
 
 
+def _restrict_default_folder(cache_dir):
+    """Make an existing default cache folder readable by its owner only.
+
+    Any other folder may hold other files or be shared on purpose, so these keep
+    their mode: one set with set_cache_location(), the target of a symbolic link,
+    and one owned by another user, which root could change as well.
+    """
+    if _os.name != 'posix':
+        return
+    path = _os.path.abspath(cache_dir)
+    if path != _os.path.abspath(_DEFAULT_CACHE_DIR):
+        return
+    try:
+        # Check and change the same open folder, so it cannot be swapped between.
+        fd = _os.open(path, _os.O_RDONLY | _os.O_DIRECTORY | _os.O_NOFOLLOW)
+    except OSError:
+        # A symbolic link, or not readable.
+        return
+    try:
+        info = _os.fstat(fd)
+        if info.st_uid == _os.geteuid() and info.st_mode & 0o077:
+            _os.fchmod(fd, 0o700)
+    except OSError:
+        # A file system without modes: the folder stays as it is.
+        pass
+    finally:
+        _os.close(fd)
+
+
 class _CacheException(Exception):
     pass
 
@@ -63,11 +92,13 @@ class _DBManager:
         with _cache_init_lock:
             if not _os.path.isdir(cls._cache_dir):
                 try:
-                    _os.makedirs(cls._cache_dir, exist_ok=True)
+                    _os.makedirs(cls._cache_dir, mode=0o700, exist_ok=True)
                 except OSError as err:
                     raise _CacheException(f"Error creating {cls.label} folder: '{cls._cache_dir}' reason: {err}")
             elif not (_os.access(cls._cache_dir, _os.R_OK) and _os.access(cls._cache_dir, _os.W_OK)):
                 raise _CacheException(f"Cannot read and write in {cls.label} folder: '{cls._cache_dir}'")
+            else:
+                _restrict_default_folder(cls._cache_dir)
 
         # One connection shared by all threads and closed at exit; _Cache
         # serialises access to it. peewee's default opens a connection per

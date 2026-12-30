@@ -13,6 +13,7 @@ from tests.context import yfinance as yf
 import gc
 import threading
 import unittest
+from unittest import mock
 import tempfile
 import os
 import shutil
@@ -342,6 +343,85 @@ class TestCacheThreadConnections(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=8) as pool:
             results = list(pool.map(work, range(200)))
         self.assertEqual(results, ['Europe/London'] * 200)
+
+
+@unittest.skipUnless(os.name == 'posix', "folder modes are a POSIX thing")
+class TestCacheFolderMode(unittest.TestCase):
+    """The cache folder holds Yahoo's session cookie and every ticker and ISIN
+    looked up, so the default folder is readable by its owner only, whatever
+    the umask and whether it is new or was there already."""
+
+    MANAGERS = ('_TzDBManager', '_CookieDBManager', '_ISINDBManager')
+
+    def setUp(self):
+        self.parent = tempfile.mkdtemp()
+        self.originals = {m: getattr(yf.cache, m)._cache_dir for m in self.MANAGERS}
+        self.umask = os.umask(0o022)
+
+    def tearDown(self):
+        os.umask(self.umask)
+        for m, location in self.originals.items():
+            getattr(yf.cache, m).set_location(location)
+        shutil.rmtree(self.parent, ignore_errors=True)
+
+    def test_created_folder_is_private(self):
+        for m in self.MANAGERS:
+            with self.subTest(manager=m):
+                manager = getattr(yf.cache, m)
+                folder = os.path.join(self.parent, m, 'py-yfinance')
+                manager.set_location(folder)
+                manager.get_database()
+                manager.close_db()
+                self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+
+    def test_existing_default_folder_is_made_private(self):
+        for m in self.MANAGERS:
+            with self.subTest(manager=m):
+                manager = getattr(yf.cache, m)
+                folder = os.path.join(self.parent, m, 'default')
+                os.makedirs(folder)
+                os.chmod(folder, 0o755)
+                with mock.patch.object(yf.cache, '_DEFAULT_CACHE_DIR', folder):
+                    manager.set_location(folder)
+                    manager.get_database()
+                    manager.close_db()
+                self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+
+    def test_symlinked_default_folder_keeps_the_mode_of_its_target(self):
+        shared = os.path.join(self.parent, 'shared')
+        os.mkdir(shared)
+        os.chmod(shared, 0o750)
+        link = os.path.join(self.parent, 'default')
+        os.symlink(shared, link)
+        for location in (link, link + os.sep):
+            with self.subTest(location=location):
+                with mock.patch.object(yf.cache, '_DEFAULT_CACHE_DIR', link):
+                    yf.cache._TzDBManager.set_location(location)
+                    yf.cache._TzDBManager.get_database()
+                    yf.cache._TzDBManager.close_db()
+                self.assertEqual(os.stat(shared).st_mode & 0o777, 0o750)
+
+    def test_default_folder_of_another_user_keeps_its_mode(self):
+        # Root may change any folder, so a failing chmod is no ownership check.
+        folder = os.path.join(self.parent, 'default')
+        os.mkdir(folder)
+        os.chmod(folder, 0o750)
+        other = os.stat(folder).st_uid + 1
+        with mock.patch.object(yf.cache, '_DEFAULT_CACHE_DIR', folder), \
+                mock.patch.object(os, 'geteuid', return_value=other):
+            yf.cache._TzDBManager.set_location(folder)
+            yf.cache._TzDBManager.get_database()
+            yf.cache._TzDBManager.close_db()
+        self.assertEqual(os.stat(folder).st_mode & 0o777, 0o750)
+
+    def test_existing_custom_folder_keeps_its_mode(self):
+        folder = os.path.join(self.parent, 'shared')
+        os.mkdir(folder)
+        os.chmod(folder, 0o750)
+        yf.cache._TzDBManager.set_location(folder)
+        yf.cache._TzDBManager.get_database()
+        yf.cache._TzDBManager.close_db()
+        self.assertEqual(os.stat(folder).st_mode & 0o777, 0o750)
 
 
 if __name__ == '__main__':
