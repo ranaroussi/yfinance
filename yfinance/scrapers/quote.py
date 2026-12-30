@@ -632,15 +632,16 @@ class Quote:
                 if not YfConfig.debug.hide_exceptions:
                     raise
                 raise YFDataException(f"Failed to parse json response from Yahoo Finance: {result}")
+            columns = ["Type", "Amount", "Ratio", "Description"]
             rows = [{
-                # Midnight in some exchange timezone: rounding to the nearest UTC day gives the right date for any of them
-                "Date": pd.Timestamp(a["meta"]["dateEpochMs"], unit="ms").round("D"),
                 "Type": a["meta"].get("eventType"),
                 "Amount": pd.to_numeric(a["meta"].get("amount"), errors="coerce"),
                 "Ratio": a["meta"].get("splitRatio"),  # splits only, e.g. "1:20"
                 "Description": a.get("message"),
             } for a in actions]
-            self._corporate_actions = pd.DataFrame(rows, columns=["Date", "Type", "Amount", "Ratio", "Description"]).set_index("Date")
+            # Midnight in the exchange timezone, as a UTC epoch: Ticker localizes it to that timezone
+            dates = pd.to_datetime([a["meta"]["dateEpochMs"] for a in actions], unit="ms", utc=True)
+            self._corporate_actions = pd.DataFrame(rows, columns=columns, index=pd.DatetimeIndex(dates, name="Date"))
         return self._corporate_actions
 
     @property
