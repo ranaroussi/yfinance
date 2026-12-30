@@ -2430,6 +2430,36 @@ class TestCorporateActions(unittest.TestCase):
                 self.assertEqual(list(df.index), [pd.Timestamp(date, tz=tz)])
 
     def test_empty(self):
-        df = self._corporate_actions("AAPL", "America/New_York", [])
+        payload = {"quoteSummary": {"result": [{"corporateActions": {"corporateActions": []}}]}}
+        ticker = yf.Ticker("AAPL")
+        with patch.object(ticker, "_get_ticker_tz") as get_tz, \
+                patch.object(ticker._quote, "_fetch", return_value=payload):
+            df = ticker.corporate_actions
+            self.assertEqual(ticker.get_corporate_actions(as_dict=True), df.to_dict())
+        get_tz.assert_not_called()
         self.assertTrue(df.empty)
         self.assertEqual(list(df.columns), ["Type", "Amount", "Ratio", "Description"])
+
+    def test_timezone_missing(self):
+        # Without the exchange timezone the dates cannot be told: never return them as UTC
+        action = self._action(1796050800000, "DIVIDEND", amount="45")  # 2026-12-01 00:00 Tokyo
+        with patch.dict(yf.config.debug.data, {"hide_exceptions": False}):
+            with self.assertRaises(yf.exceptions.YFTzMissingError):
+                self._corporate_actions("7203.T", None, [action])
+        with patch.dict(yf.config.debug.data, {"hide_exceptions": True}):
+            df = self._corporate_actions("7203.T", None, [action])
+        self.assertTrue(df.empty)
+        self.assertEqual(list(df.columns), ["Type", "Amount", "Ratio", "Description"])
+
+    def test_timezone_missing_as_dict(self):
+        action = self._action(1796050800000, "DIVIDEND", amount="45")  # 2026-12-01 00:00 Tokyo
+        payload = {"quoteSummary": {"result": [{"corporateActions": {"corporateActions": [action]}}]}}
+        ticker = yf.Ticker("7203.T")
+        with patch.object(ticker, "_get_ticker_tz", return_value=None), \
+                patch.object(ticker._quote, "_fetch", return_value=payload):
+            with patch.dict(yf.config.debug.data, {"hide_exceptions": False}):
+                with self.assertRaises(yf.exceptions.YFTzMissingError):
+                    ticker.get_corporate_actions(as_dict=True)
+            with patch.dict(yf.config.debug.data, {"hide_exceptions": True}):
+                d = ticker.get_corporate_actions(as_dict=True)
+        self.assertEqual(d, {"Type": {}, "Amount": {}, "Ratio": {}, "Description": {}})

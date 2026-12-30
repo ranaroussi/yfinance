@@ -34,7 +34,7 @@ from . import utils, cache
 from .const import _MIC_TO_YAHOO_SUFFIX, _SENTINEL_
 from .data import YfData
 from .config import YfConfig
-from .exceptions import YFDataException, YFEarningsDateMissing, YFRateLimitError
+from .exceptions import YFDataException, YFEarningsDateMissing, YFRateLimitError, YFTzMissingError
 from .live import WebSocket
 from .scrapers.analysis import Analysis
 from .scrapers.fundamentals import Fundamentals
@@ -282,9 +282,17 @@ class TickerBase:
         Columns: Type  Amount  Ratio  Description
         """
         data = self._quote.corporate_actions
-        tz = self._get_ticker_tz(timeout=10)
-        if tz is not None:
-            data = data.tz_convert(tz)
+        if not data.empty:
+            tz = self._get_ticker_tz(timeout=10)
+            if tz is None:
+                # Dates are midnight in the exchange timezone: without it they would be wrong
+                _exception = YFTzMissingError(self.ticker)
+                if not YfConfig.debug.hide_exceptions:
+                    raise _exception
+                utils.get_yf_logger().error(str(_exception))
+                data = data.iloc[0:0]
+            else:
+                data = data.tz_convert(tz)
         if as_dict:
             return data.to_dict()
         return data
