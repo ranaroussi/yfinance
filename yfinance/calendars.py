@@ -274,7 +274,11 @@ class Calendars:
     def _cleanup_df(self, calendar_type: str, df: pd.DataFrame) -> pd.DataFrame:
         predef_cal: dict = PREDEFINED_CALENDARS[calendar_type]
         if df.empty:
-            return df
+            # Only apply the configured conversions if the response has the required columns.
+            required = [predef_cal["df_index"], *predef_cal["nan_cols"],
+                        *predef_cal["datetime_cols"]]
+            if not set(required).issubset(df.columns):
+                return df
 
         # Convert types
         nan_cols: list = predef_cal["nan_cols"]
@@ -286,8 +290,10 @@ class Calendars:
         for rename_from, rename_to in predef_cal["renames"].items():
             df = df.rename(columns={rename_from: rename_to})
 
+        # Without earnings timestamps pandas cannot infer UTC from Yahoo's data.
+        utc = df.empty and calendar_type == "sp_earnings"
         for datetime_col in predef_cal["datetime_cols"]:
-            df[datetime_col] = pd.to_datetime(df[datetime_col])
+            df[datetime_col] = pd.to_datetime(df[datetime_col], utc=utc)
 
         return df
 
@@ -380,7 +386,8 @@ class Calendars:
         :param limit: maximum number of results to return (YF caps at 100)
         :param offset: offsets the results for pagination. YF default 0
         :param force: if True, will re-query even if cache already exists
-        :return: DataFrame with earnings calendar
+        :return: DataFrame with earnings calendar. When Yahoo returns the column
+            definitions but no rows, Event Start Date retains a UTC timezone.
         """
         _start = self._parse_date_param(start)
         _end = self._parse_date_param(end)
