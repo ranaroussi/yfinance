@@ -3,6 +3,8 @@
 import unittest
 from unittest.mock import Mock, patch
 
+import pandas as pd
+
 from yfinance.calendars import Calendars
 
 
@@ -21,13 +23,50 @@ def _earnings_response():
                     {"label": "EPS Estimate", "type": "NUMBER"},
                     {"label": "Reported EPS", "type": "NUMBER"},
                     {"label": "Surprise (%)", "type": "NUMBER"}],
-        "rows": [["ACME", "2026-09-21", 1.0, 1.0, 0.0]],
+        "rows": [["ACME", "2026-09-21T13:00:00Z", 1.0, 1.0, 0.0]],
     }]}]}}))
 
 
 class TestCalendarCache(unittest.TestCase):
     def setUp(self):
         self.calendars = Calendars(start="2026-09-20", end="2026-09-27")
+
+    def _calendar_frames(self, getter, make_response, **kwargs):
+        # Yahoo can return column definitions but no rows for a date range.
+        empty_response = make_response()
+        empty_response.json()["finance"]["result"][0]["documents"][0]["rows"] = []
+        with patch.object(self.calendars._data, "post", side_effect=[make_response(), empty_response]):
+            populated = getter(force=True, **kwargs)
+            empty = getter(force=True, **kwargs)
+        self.assertTrue(empty.empty)
+        pd.testing.assert_index_equal(empty.columns, populated.columns)
+        # pandas may infer a string index only when symbols are present.
+        pd.testing.assert_index_equal(empty.index, populated.index[:0], exact=False)
+        return populated, empty
+
+    def test_empty_earnings_calendar_supports_utc_filter(self):
+        populated, empty = self._calendar_frames(
+            self.calendars.get_earnings_calendar, _earnings_response, filter_most_active=False
+        )
+        cutoff = pd.Timestamp("2026-09-21", tz="UTC")
+        for frame in (populated, empty):
+            dates = frame["Event Start Date"]
+            self.assertEqual(len(frame[dates >= cutoff]), len(frame))
+            self.assertEqual(str(dates.dt.tz), "UTC")
+            for column in ("EPS Estimate", "Reported EPS", "Surprise(%)"):
+                self.assertEqual(frame[column].dtype, "float64")
+
+    def test_empty_splits_calendar_keeps_date_only_values_naive(self):
+        populated, empty = self._calendar_frames(
+            self.calendars.get_splits_calendar, lambda: _response("ACME")
+        )
+        for frame in (populated, empty):
+            self.assertIsNone(frame["Payable On"].dt.tz)
+
+    def test_empty_calendar_without_columns(self):
+        empty = pd.DataFrame()
+        result = self.calendars._cleanup_df("splits", empty)
+        pd.testing.assert_frame_equal(result, empty)
 
     def test_changed_date_retries_after_network_failure(self):
         with patch.object(self.calendars._data, "post", side_effect=[
