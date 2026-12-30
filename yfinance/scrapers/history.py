@@ -9,6 +9,7 @@ import logging
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 import pandas as pd
+from pytz import AmbiguousTimeError, NonExistentTimeError
 import time as _time
 import warnings
 
@@ -160,6 +161,8 @@ class PriceHistory:
     def __init__(self, data, ticker, tz, session=None):
         self._data = data
         self.ticker = ticker.upper()
+        # Exchange timezone, or a function(timeout) that fetches it: then the
+        # first history() call fetches it with the caller's timeout.
         self.tz = tz
         self.session = session or new_session()
 
@@ -228,13 +231,20 @@ class PriceHistory:
         """
         logger = utils.get_yf_logger()
 
+        if callable(self.tz):
+            self.tz = self.tz(timeout)
+
         if raise_errors:
             warnings.warn("'raise_errors' deprecated, do: yf.config.debug.hide_exceptions = False", DeprecationWarning, stacklevel=5)
+
+        # Epoch 0 is a valid date, so only None and "" mean not set
+        start = None if start == "" else start
+        end = None if end == "" else end
 
         interval_user = interval
         if period == period_default:
             period_user = None
-            if start or end:
+            if start is not None or end is not None:
                 period = None
             else:
                 period = '1mo'
@@ -275,7 +285,7 @@ class PriceHistory:
 
         start_user = start
         end_user = end
-        if start or end or (period and period.lower() == "max"):
+        if start is not None or end is not None or (period and period.lower() == "max"):
             # Check can get TZ. Fail => probably delisted
             tz = self.tz
             if tz is None:
@@ -289,20 +299,20 @@ class PriceHistory:
                     logger.error(err_msg)
                 return utils.empty_df()
 
-        if start:
+        if start is not None:
             start_dt = utils._parse_user_dt(start, tz)
             start = int(start_dt.timestamp())
-        if end:
+        if end is not None:
             end_dt = utils._parse_user_dt(end, tz)
             end = int(end_dt.timestamp())
 
         if period is None:
-            if not (start or end):
+            if start is None and end is None:
                 period = '1mo'  # default
-            elif not start:
+            elif start is None:
                 start_dt = end_dt - utils._interval_to_timedelta('1mo')
                 start = int(start_dt.timestamp())
-            elif not end:
+            elif end is None:
                 end_dt = pd.Timestamp.now('UTC').tz_convert(tz)
                 end = int(end_dt.timestamp())
         else:
@@ -324,9 +334,9 @@ class PriceHistory:
                     # when Yahoo returns a truncated validRanges (e.g.
                     # ['1d', '5d']) that omits 'max' (#2014).
                     period = None
-            elif start and end:
+            elif start is not None and end is not None:
                 raise ValueError("Setting period, start and end is nonsense. Set maximum 2 of them.")
-            elif start or end:
+            elif start is not None or end is not None:
                 period_td = utils._interval_to_timedelta(period)
                 if end is None:
                     end_dt = start_dt + period_td
@@ -336,7 +346,7 @@ class PriceHistory:
                     start = int(start_dt.timestamp())
                 period = None
 
-        if start or end:
+        if start is not None or end is not None:
             params = {"period1": start, "period2": end}
         else:
             period = period.lower()
@@ -488,7 +498,7 @@ class PriceHistory:
         # parse quotes
         quotes = utils.parse_quotes(data["chart"]["result"][0])
         # Yahoo bug fix - it often appends latest price even if after end date
-        if end and not quotes.empty:
+        if end is not None and not quotes.empty:
             if quotes.index[-1] >= end_dt.tz_convert('UTC').tz_localize(None):
                 quotes = quotes.drop(quotes.index[-1])
         if quotes.empty:
@@ -502,7 +512,16 @@ class PriceHistory:
         # 2) fix weird bug with Yahoo! - returning 60m for 30m bars
         if interval.lower() == "30m":
             logger.debug(f'{self.ticker}: resampling 30m OHLC from 15m')
-            quotes2 = quotes.resample('30min')
+            # Align bins with each day's session open, e.g. 09:15 in India
+            tps = self._history_metadata.get('tradingPeriods', [])
+            if isinstance(tps, dict):
+                # With prepost=True Yahoo can split periods into pre, regular and post
+                tps = tps.get('regular', [])
+            day_starts = {pd.Timestamp(day[0]['start'], unit='s', tz='UTC').tz_convert(tz_exchange).date(): day[0]['start'] for day in tps if day and 'start' in day[0]}
+            default_start = self._history_metadata.get('currentTradingPeriod', {}).get('regular', {}).get('start', 0)
+            dates = quotes.index.tz_localize('UTC').tz_convert(tz_exchange).date
+            offsets = pd.to_timedelta([day_starts.get(d, default_start) % 1800 for d in dates], unit='s')
+            quotes2 = quotes.groupby((quotes.index - offsets).floor('30min') + offsets)
             quotes = pd.DataFrame(index=quotes2.last().index, data={
                 'Open': quotes2['Open'].first(),
                 'High': quotes2['High'].max(),
@@ -511,9 +530,6 @@ class PriceHistory:
                 'Adj Close': quotes2['Adj Close'].last(),
                 'Volume': quotes2['Volume'].sum()
             })
-            # Drop 30m bins with no 15m bar, e.g. nights and weekends,
-            # else they appear as all-NaN rows when keepna=True
-            quotes = quotes[quotes2.size() > 0]
 
         if not self._history_metadata_formatted:
             self._history_metadata = utils.format_history_metadata(self._history_metadata)#, tradingPeriodsOnly=True)
@@ -523,7 +539,7 @@ class PriceHistory:
         quotes = utils.set_df_tz(quotes, interval, tz_exchange)
         quotes = utils.fix_Yahoo_dst_issue(quotes, interval)
         intraday = params["interval"][-1] in ("m", 'h')
-        if not prepost and intraday:
+        if not prepost and intraday and 'tradingPeriods' in self._history_metadata:
             tps = self._history_metadata['tradingPeriods']
             quotes = utils.fix_Yahoo_returning_prepost_unrequested(quotes, interval, tps)
         if quotes.empty:
@@ -863,12 +879,13 @@ class PriceHistory:
             return df
         offset = None
         origin = 'epoch'  # default
-        
+        ytd_week_tz = None
+
         if target_interval == '1wk':
             if period == 'ytd':
-                resample_period = '7D'  # was 'W'
-                year_start = pd.Timestamp(f"{_datetime.datetime.now().year}-01-01")
-                origin = year_start.tz_localize(df.index.tz)
+                resample_period = '7D'
+                ytd_week_tz = df.index.tz
+                origin = pd.Timestamp(year=pd.Timestamp.now(tz=ytd_week_tz).year, month=1, day=1)
             else:
                 resample_period = 'W-MON'
         elif target_interval == '5d':
@@ -880,13 +897,14 @@ class PriceHistory:
             resample_period = 'MS'
         elif target_interval == '3mo':
             if period == 'ytd':
-                align_month = 'JAN'
+                align_month = 1
             elif period == 'max' and not df.empty:
                 # Yahoo anchors 'max' quarters on the first month of data
-                align_month = df.index[0].strftime('%b').upper()
+                align_month = df.index[0].month
             else:
-                align_month = _datetime.datetime.now().strftime('%b').upper()
-            resample_period = f"QS-{align_month}"
+                align_month = _datetime.datetime.now().month
+            # %b is locale-dependent, but pandas expects English month abbreviations.
+            resample_period = pd.offsets.QuarterBegin(startingMonth=align_month)
         elif target_interval == '1d':
             resample_period = '1D'
         else:
@@ -906,10 +924,22 @@ class PriceHistory:
         resample_map = {k: v for k, v in resample_map.items() if k in df.columns}
         if 'Stock Splits' in df.columns:
             df.loc[df['Stock Splits']==0.0, 'Stock Splits'] = 1.0
+        if ytd_week_tz is not None:
+            # pandas 3.1 ignores Day origins on tz-aware indexes. Bin by
+            # local calendar dates, then restore the exchange timezone.
+            df = df.copy(deep=False)
+            df.index = df.index.tz_localize(None)
         if origin != 'epoch':
             df2 = df.resample(resample_period, label='left', closed='left', origin=origin).agg(resample_map)
         else:
             df2 = df.resample(resample_period, label='left', closed='left', offset=offset).agg(resample_map)
+        if ytd_week_tz is not None:
+            df2.index = df2.index.tz_localize(ytd_week_tz, ambiguous=True, nonexistent='shift_forward')
+            try:
+                df2.index.freq = resample_period
+            except (ValueError, AmbiguousTimeError, NonExistentTimeError):
+                # Not all exchanges have an unambiguous midnight at each boundary.
+                pass
         if 'Stock Splits' in df2.columns:
             df2.loc[df2['Stock Splits']==1.0, 'Stock Splits'] = 0.0
 
@@ -1106,7 +1136,11 @@ class PriceHistory:
                 # YF's custom indented logger doesn't expose level
                 log_level = logger.level
                 logger.setLevel(logging.CRITICAL)
+            # If this fetch fails then only this repair is skipped, so don't let
+            # it set _last_error: download() would report the ticker as failed.
+            last_error = self._last_error
             df_fine = self.history(start=fetch_start, end=fetch_end, interval=sub_interval, auto_adjust=False, actions=True, prepost=prepost, repair=True)
+            self._last_error = last_error
             if hasattr(logger, 'level'):
                 logger.setLevel(log_level)
             if df_fine is None or df_fine.empty:
@@ -1168,7 +1202,7 @@ class PriceHistory:
             df_new_calib = df_new[df_new.index.isin(common_index)][calib_cols].to_numpy()
             df_block_calib = df_block[df_block.index.isin(common_index)][calib_cols].to_numpy()
             calib_filter = (df_block_calib != tag)
-            calib_filter = calib_filter & (~np.isnan(df_new_calib))
+            calib_filter = calib_filter & (~np.isnan(df_new_calib)) & (~np.isnan(df_block_calib))
             if not calib_filter.any():
                 # Can't calibrate so don't attempt repair
                 logger.info(f"Can't calibrate block starting {start_d} so aborting repair", extra=log_extras)
@@ -3045,11 +3079,11 @@ class PriceHistory:
                 # df2_div_d = df2.loc[str(div_d-td1):str(div_d)]
                 df2_div_d = df2.loc[str(div_d-7*td1):str(div_d)]
                 if len(df2_div_d) == 1:
-                    print("# df2:") ; print(df2)
-                    print(f"# div_idx = {div_idx}")
-                    print(f"# div dt = {div_dt}")
-                    print("# df2_div_d:") ; print(df2_div_d)
-                    print(f"# df2 date range: {df2.index[0]} -> {df2.index[-1]}")
+                    logger.debug(f"df2:\n{df2}")
+                    logger.debug(f"div_idx = {div_idx}")
+                    logger.debug(f"div dt = {div_dt}")
+                    logger.debug(f"df2_div_d:\n{df2_div_d}")
+                    logger.debug(f"df2 date range: {df2.index[0]} -> {df2.index[-1]}")
                     raise Exception('Only 1d of prices - how to apply div-adjust?')
                 div_correct = df2_div_d['Dividends'].iloc[-1]
                 df2_intraday.loc[div_dt, 'Dividends'] = div_correct
@@ -3138,7 +3172,7 @@ class PriceHistory:
         # Fetch the usable two-year 1h window once for every candidate.
         # Restore state after, because history() overwrites it.
         state = (self._history_metadata, self._history_metadata_formatted, self._history_metadata_lazy,
-                 self._dividends, self._splits, self._capital_gains)
+                 self._dividends, self._splits, self._capital_gains, self._last_error)
         log_level = logger.level if hasattr(logger, 'level') else None
         if log_level is not None:
             logger.setLevel(logging.CRITICAL)
@@ -3155,7 +3189,7 @@ class PriceHistory:
             if log_level is not None:
                 logger.setLevel(log_level)
             (self._history_metadata, self._history_metadata_formatted, self._history_metadata_lazy,
-             self._dividends, self._splits, self._capital_gains) = state
+             self._dividends, self._splits, self._capital_gains, self._last_error) = state
         if df_fine is None or df_fine.empty:
             logger.debug("Possible level shifts but no 1h data to check", extra=log_extras)
             return df

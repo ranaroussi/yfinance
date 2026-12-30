@@ -8,7 +8,7 @@ Specific test class:
    python -m unittest tests.utils.TestTicker
 
 """
-from datetime import datetime
+from datetime import date, datetime
 from types import SimpleNamespace
 from unittest import TestSuite
 from unittest.mock import patch
@@ -101,6 +101,27 @@ class TestDateIntervalCheck(unittest.TestCase):
         dt1 = pd.Timestamp("2024-01-02")  # Tuesday after New Year's Day
         dt2 = pd.Timestamp("2024-01-08")  # Monday in the next ISO week
         self.assertFalse(_dts_in_same_interval(dt1, dt2, "1wk"))
+
+    def test_week_with_january_first_anchor(self):
+        tz = "America/New_York"
+        anchor = date(2026, 1, 1)  # Thursday
+        start = pd.Timestamp("2026-12-10", tz=tz)
+        last = pd.Timestamp("2026-12-16 23:59", tz=tz)
+        next_start = pd.Timestamp("2026-12-17", tz=tz)
+        self.assertFalse(_dts_in_same_interval(start, last, "1wk"))
+        self.assertTrue(_dts_in_same_interval(start, last, "1wk", week_anchor=anchor))
+        self.assertFalse(_dts_in_same_interval(last, start, "1wk", week_anchor=anchor))
+        self.assertFalse(_dts_in_same_interval(start, next_start, "1wk", week_anchor=anchor))
+        # A holiday-delayed first bar must not absorb the following Thursday.
+        delayed = pd.Timestamp("2026-12-11", tz=tz)
+        self.assertFalse(_dts_in_same_interval(delayed, next_start, "1wk", week_anchor=anchor))
+
+    def test_offset_week_uses_calendar_days_across_dst(self):
+        tz = "America/New_York"
+        anchor = date(2025, 1, 1)  # Wednesday
+        start = pd.Timestamp("2025-10-29", tz=tz)
+        last = pd.Timestamp("2025-11-04 23:59", tz=tz)
+        self.assertTrue(_dts_in_same_interval(start, last, "1wk", week_anchor=anchor))
     
     def test_week_year_boundary(self):
         # Week 52 of 2024 spans into 2025

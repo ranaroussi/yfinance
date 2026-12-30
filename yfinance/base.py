@@ -159,7 +159,7 @@ class TickerBase:
 
     def _lazy_load_price_history(self):
         if self._price_history is None:
-            self._price_history = PriceHistory(self._data, self.ticker, self._get_ticker_tz(timeout=10))
+            self._price_history = PriceHistory(self._data, self.ticker, self._get_ticker_tz)
         return self._price_history
 
     def _get_ticker_tz(self, timeout):
@@ -183,10 +183,10 @@ class TickerBase:
                     # ... but limit. If _fetch_ticker_tz() always
                     # failing then bigger problem.
                     _tz_info_fetch_ctr += 1
-                    for k in ['exchangeTimezoneName', 'timeZoneFullName']:
-                        if k in self.info:
-                            tz = self.info[k]
-                            break
+                    # v7 quote only, not the full info: one request, with the caller's timeout
+                    quote = self._quote._fetch_additional_info(timeout) or {}
+                    results = quote.get('quoteResponse', {}).get('result') or [{}]
+                    tz = results[0].get('exchangeTimezoneName')
             if utils.is_valid_timezone(tz):
                 c.store(self.ticker, tz)
             else:
@@ -286,7 +286,7 @@ class TickerBase:
             return data.to_dict()
         return data
 
-    def get_sec_filings(self) -> dict:
+    def get_sec_filings(self) -> list:
         return self._quote.sec_filings
 
     def get_major_holders(self, as_dict=False):
@@ -601,15 +601,19 @@ class TickerBase:
                 raise
             logger.error(f"{self.ticker}: Yahoo web request for share count failed")
             return None
-        try:
-            fail = json_data["finance"]["error"]["code"] == "Bad Request"
-        except KeyError:
-            fail = False
-        if fail:
-            if not YfConfig.debug.hide_exceptions:
-                raise requests.exceptions.HTTPError("Yahoo web request for share count returned 'Bad Request'")
-            logger.error(f"{self.ticker}: Yahoo web request for share count failed")
-            return None
+        error_code = None
+        if isinstance(json_data, dict):
+            for section in ("finance", "timeseries"):
+                payload = json_data.get(section)
+                error = payload.get("error") if isinstance(payload, dict) else None
+                if isinstance(error, dict) and error.get("code") is not None:
+                    error_code = error.get("code")
+                    break
+        if error_code is not None:
+            if YfConfig.debug.hide_exceptions:
+                logger.error(f"{self.ticker}: Yahoo web request for share count failed")
+                return None
+            raise requests.exceptions.HTTPError(f"Yahoo web request for share count returned '{error_code}'")
 
         shares_data = json_data["timeseries"]["result"]
         if "shares_out" not in shares_data[0]:

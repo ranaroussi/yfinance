@@ -128,7 +128,8 @@ fundamentals_keys = {
 # Codes are the same for every ticker. EPS / average-shares codes were checked
 # against the legacy values on US tickers while both were populated;
 # EQ2CG matches reported total revenue, incl. banks (JPM 2023: 158.104B),
-# where it differs from OperatingRevenue.
+# where it differs from OperatingRevenue. EQNN0 is the row finance.yahoo.com
+# shows as "Common Dividend per Share" (dividends declared per share).
 fundamentals_v2_fallback_keys = {
     'financials': {
         "TotalRevenue": "EQ2CG",
@@ -136,6 +137,7 @@ fundamentals_v2_fallback_keys = {
         "BasicEPS": "EQBQ4",
         "DilutedAverageShares": "EQAFC",
         "BasicAverageShares": "EQEZO",
+        "DividendPerShare": "EQNN0",
     },
 }
 # Legacy timescale prefix -> dataIdV2 period suffix
