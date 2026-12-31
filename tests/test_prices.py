@@ -766,6 +766,76 @@ class TestPriceHistoryOffline(unittest.TestCase):
                 self.assertEqual(list(events.index), [prices.index[i]])
                 self.assertEqual(events.index.name, "Date")
 
+    def test_cme_future_short_span_retries_and_trims(self):
+        # Yahoo omits price bars for CME futures when the requested span is <= ~7.5 days.
+        # Widening once and trimming returns data for the requested period/range.
+        from yfinance.scrapers.history import PriceHistory
+
+        ts = _pd.date_range("2026-12-20 00:00", periods=10, freq="1D", tz="America/New_York")
+        epochs = [int(t.timestamp()) for t in ts]
+        empty_chart = {"chart": {"result": [{
+            "meta": {"currency": "USD", "symbol": "ES=F", "instrumentType": "FUTURE",
+                     "exchangeTimezoneName": "America/New_York", "isCMEFuture": True,
+                     "validRanges": ["1d", "5d", "1mo", "max"]},
+            "indicators": {"quote": [{}]},
+        }], "error": None}}
+        full_chart = {"chart": {"result": [{
+            "meta": {"currency": "USD", "symbol": "ES=F", "instrumentType": "FUTURE",
+                     "exchangeTimezoneName": "America/New_York", "isCMEFuture": True,
+                     "validRanges": ["1d", "5d", "1mo", "max"]},
+            "timestamp": epochs,
+            "indicators": {"quote": [{"open": [6000.0] * 10, "high": [6010.0] * 10,
+                                      "low": [5990.0] * 10, "close": [6005.0] * 10,
+                                      "volume": [100] * 10}]},
+        }], "error": None}}
+
+        calls = []
+
+        def fake_get(url, params=None, timeout=None):
+            calls.append(dict(params))
+            resp = mock.MagicMock(text="")
+            resp.json.return_value = empty_chart if len(calls) == 1 else full_chart
+            return resp
+
+        data = mock.MagicMock()
+        data.get.side_effect = fake_get
+        data.cache_get.side_effect = fake_get
+
+        ph = PriceHistory(data, "ES=F", "America/New_York")
+        with mock.patch.dict(yf.config.debug.data, {"hide_exceptions": False}):
+            df = ph.history(period="5d", interval="1d")
+            self.assertEqual(len(calls), 2)
+            self.assertGreater(calls[1]["period2"] - calls[1]["period1"], 8 * 86400)
+            self.assertEqual(list(df.index.date), [d.date() for d in ts[-5:]])
+
+            calls.clear()
+            df_window = ph.history(start="2026-12-23", end="2026-12-26", interval="1d")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([d.strftime("%Y-%m-%d") for d in df_window.index], ["2026-12-23", "2026-12-24", "2026-12-25"])
+
+    def test_cme_future_empty_after_retry_drops_delisted_message(self):
+        from yfinance.exceptions import YFPricesMissingError
+        from yfinance.scrapers.history import PriceHistory
+
+        empty_chart = {"chart": {"result": [{
+            "meta": {"currency": "USD", "symbol": "ES=F", "instrumentType": "FUTURE",
+                     "exchangeTimezoneName": "America/New_York", "isCMEFuture": True,
+                     "validRanges": ["1d", "5d", "1mo", "max"]},
+            "indicators": {"quote": [{}]},
+        }], "error": None}}
+        resp = mock.MagicMock(text="")
+        resp.json.return_value = empty_chart
+        data = mock.MagicMock()
+        data.get.return_value = resp
+        data.cache_get.return_value = resp
+
+        ph = PriceHistory(data, "ES=F", "America/New_York")
+        with mock.patch.dict(yf.config.debug.data, {"hide_exceptions": False}):
+            with self.assertRaises(YFPricesMissingError) as cm:
+                ph.history(period="5d", interval="1d")
+        self.assertNotIn("possibly delisted", str(cm.exception))
+        self.assertIn("CME", str(cm.exception))
+
 
 if __name__ == '__main__':
     unittest.main()

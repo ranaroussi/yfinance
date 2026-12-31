@@ -180,6 +180,96 @@ class PriceHistory:
 
         self._last_error = None
 
+    _CME_SHORT_SPAN_SECONDS = 8 * 86400
+
+    def _fetch_chart_json(self, url, params, end, timeout, raise_errors):
+        get_fn = self._data.get
+        dt_now = pd.Timestamp.now('UTC')
+        if end is not None:
+            end_dt = pd.Timestamp(end, unit='s').tz_localize("UTC")
+            data_delay = _datetime.timedelta(minutes=30)
+            if end_dt + data_delay <= dt_now:
+                get_fn = self._data.cache_get
+        try:
+            resp = get_fn(
+                url=url,
+                params=params,
+                timeout=timeout,
+            )
+            if resp is None or "Will be right back" in resp.text:
+                raise YFDataException("*** YAHOO! FINANCE IS CURRENTLY DOWN! ***")
+            return resp.json()
+        except YFRateLimitError:
+            raise
+        except Exception:
+            if raise_errors or (not YfConfig.debug.hide_exceptions):
+                raise
+            return None
+
+    @staticmethod
+    def _extract_chart_meta(data):
+        try:
+            safe_chart = (data or {}).get('chart') or {}
+            result_list = safe_chart.get('result')
+            if isinstance(result_list, list) and len(result_list) > 0:
+                first_item = result_list[0] or {}
+                return first_item.get('meta') or {}
+            return {}
+        except Exception:
+            return {}
+
+    @classmethod
+    def _should_retry_cme_short_span(cls, data, meta, period, start, end):
+        if not meta.get("isCMEFuture"):
+            return False
+        chart = (data or {}).get("chart") or {}
+        if chart.get("error"):
+            return False
+        result = chart.get("result")
+        if not isinstance(result, list) or not result:
+            return False
+        quotes = (result[0].get("indicators") or {}).get("quote") or [{}]
+        if quotes[0]:
+            return False
+        if start is not None:
+            span_end = end if end is not None else int(_time.time())
+            return (span_end - start) <= cls._CME_SHORT_SPAN_SECONDS
+        if period is not None and period.lower() != "max":
+            now_utc = pd.Timestamp.now("UTC")
+            span = now_utc - (now_utc - utils._interval_to_timedelta(period))
+            return span.total_seconds() <= cls._CME_SHORT_SPAN_SECONDS
+        return False
+
+    @classmethod
+    def _build_cme_retry_params(cls, params, orig_start, orig_end):
+        retry_end = orig_end if orig_end is not None else int(_time.time())
+        # Yahoo caps 1m requests at 8 days; use 7d23h59m to stay within that cap
+        # while exceeding the ~7.5-day CME omission cutoff.
+        retry_span = (cls._CME_SHORT_SPAN_SECONDS - 60) if params["interval"] == "1m" else 14 * 86400
+        retry_start = retry_end - retry_span
+        if orig_start is not None and params["interval"] != "1m":
+            retry_start = min(orig_start, retry_start)
+        retry_params = {k: v for k, v in params.items() if k != "range"}
+        retry_params["period1"] = retry_start
+        retry_params["period2"] = retry_end
+        return retry_params, retry_end
+
+    @staticmethod
+    def _trim_cme_quotes(quotes, period, orig_start, orig_end, tz_exchange):
+        if orig_start is not None or orig_end is not None:
+            if orig_start is not None:
+                start_ts = pd.Timestamp(orig_start, unit="s", tz="UTC").tz_convert(tz_exchange)
+                quotes = quotes.loc[quotes.index >= start_ts]
+            if orig_end is not None:
+                end_ts = pd.Timestamp(orig_end, unit="s", tz="UTC").tz_convert(tz_exchange)
+                quotes = quotes.loc[quotes.index < end_ts]
+            return quotes
+        if period is not None:
+            target_span = utils._interval_to_timedelta(period)
+            cutoff = quotes.index[-1].normalize() - target_span + pd.Timedelta(days=1)
+            quotes = quotes.loc[quotes.index >= cutoff]
+        return quotes
+
     @utils.log_indent_decorator
     def history(self, period=period_default, interval="1d",
                 start=None, end=None, prepost=False, actions=True,
@@ -371,43 +461,27 @@ class PriceHistory:
 
         # Getting data from json
         url = f"{_BASE_URL_}/v8/finance/chart/{self.ticker}"
-        data = None
-        get_fn = self._data.get
-        dt_now = pd.Timestamp.now('UTC')
         if end is not None:
             end_dt = pd.Timestamp(end, unit='s').tz_localize("UTC")
-            data_delay = _datetime.timedelta(minutes=30)
-            if end_dt + data_delay <= dt_now:
-                # Date range in past so safe to fetch through cache:
-                get_fn = self._data.cache_get
-        try:
-            data = get_fn(
-                url=url,
-                params=params,
-                timeout=timeout
-            )
-            if "Will be right back" in data.text or data is None:
-                raise YFDataException("*** YAHOO! FINANCE IS CURRENTLY DOWN! ***")
+        data = self._fetch_chart_json(url, params, end, timeout, raise_errors)
+        meta = self._extract_chart_meta(data)
 
-            data = data.json()
-        # Special case for rate limits
-        except YFRateLimitError:
-            raise
-        except Exception:
-            if raise_errors or (not YfConfig.debug.hide_exceptions):
-                raise
-
-        # Store the meta data that gets retrieved simultaneously
-        try:
-            safe_chart  = (data or {}).get('chart') or {}
-            result_list = safe_chart.get('result')
-            if isinstance(result_list, list) and len(result_list) > 0:
-                first_item = result_list[0] or {}
-                meta = first_item.get('meta') or {}
+        if self._should_retry_cme_short_span(data, meta, period, start, end):
+            orig_start, orig_end = start, end
+            cme_period = period if (start is None and end is None) else None
+            retry_params, retry_end = self._build_cme_retry_params(params, orig_start, orig_end)
+            retry_data = self._fetch_chart_json(url, retry_params, retry_end, timeout, raise_errors)
+            retry_meta = self._extract_chart_meta(retry_data)
+            if retry_data is not None and not ((retry_data.get("chart") or {}).get("error")):
+                data = retry_data
+                meta = retry_meta
+                cme_widened = True
             else:
-                meta = {}
-        except Exception:
-            meta = {}
+                cme_widened = False
+        else:
+            orig_start = orig_end = None
+            cme_period = None
+            cme_widened = False
 
         self._history_metadata = meta
         self._history_metadata_formatted = False
@@ -453,7 +527,14 @@ class PriceHistory:
             _exception = YFPricesMissingError(self.ticker, _price_data_debug, yahoo_reason=yahoo_reason)
             fail = True
         elif "chart" not in data or not data["chart"] or data["chart"]["result"] is None or not data["chart"]["result"] or not data["chart"]["result"][0]["indicators"]["quote"][0]:
-            _exception = YFPricesMissingError(self.ticker, _price_data_debug)
+            if meta.get("isCMEFuture"):
+                _exception = YFPricesMissingError(
+                    self.ticker,
+                    _price_data_debug,
+                    yahoo_reason="Yahoo Finance omitted CME future price data for requested short span",
+                )
+            else:
+                _exception = YFPricesMissingError(self.ticker, _price_data_debug)
             fail = True
         elif period and period not in self._history_metadata['validRanges'] and not utils.is_valid_period_format(period):
             # User provided a bad period
@@ -542,6 +623,8 @@ class PriceHistory:
         if not prepost and intraday and 'tradingPeriods' in self._history_metadata:
             tps = self._history_metadata['tradingPeriods']
             quotes = utils.fix_Yahoo_returning_prepost_unrequested(quotes, interval, tps)
+        if cme_widened and not quotes.empty:
+            quotes = self._trim_cme_quotes(quotes, cme_period, orig_start, orig_end, tz_exchange)
         if quotes.empty:
             msg = f'{self.ticker}: OHLC after cleaning: EMPTY'
         elif len(quotes) == 1:
