@@ -897,13 +897,14 @@ class PriceHistory:
             resample_period = 'MS'
         elif target_interval == '3mo':
             if period == 'ytd':
-                align_month = 'JAN'
+                align_month = 1
             elif period == 'max' and not df.empty:
                 # Yahoo anchors 'max' quarters on the first month of data
-                align_month = df.index[0].strftime('%b').upper()
+                align_month = df.index[0].month
             else:
-                align_month = _datetime.datetime.now().strftime('%b').upper()
-            resample_period = f"QS-{align_month}"
+                align_month = _datetime.datetime.now().month
+            # %b is locale-dependent, but pandas expects English month abbreviations.
+            resample_period = pd.offsets.QuarterBegin(startingMonth=align_month)
         elif target_interval == '1d':
             resample_period = '1D'
         else:
@@ -966,6 +967,10 @@ class PriceHistory:
         if interval[1:] in ['d', 'wk', 'mo']:
             # Interday data always includes pre & post
             prepost = True
+            if interval == '1d' and (self._history_metadata or {}).get('hasPrePostMarketData'):
+                # Except when ticker has pre/post-market trading (e.g. USA).
+                # Yahoo's daily prices only cover regular hours.
+                prepost = False
             intraday = False
         else:
             intraday = True
@@ -1131,7 +1136,11 @@ class PriceHistory:
                 # YF's custom indented logger doesn't expose level
                 log_level = logger.level
                 logger.setLevel(logging.CRITICAL)
+            # If this fetch fails then only this repair is skipped, so don't let
+            # it set _last_error: download() would report the ticker as failed.
+            last_error = self._last_error
             df_fine = self.history(start=fetch_start, end=fetch_end, interval=sub_interval, auto_adjust=False, actions=True, prepost=prepost, repair=True)
+            self._last_error = last_error
             if hasattr(logger, 'level'):
                 logger.setLevel(log_level)
             if df_fine is None or df_fine.empty:
@@ -1193,7 +1202,7 @@ class PriceHistory:
             df_new_calib = df_new[df_new.index.isin(common_index)][calib_cols].to_numpy()
             df_block_calib = df_block[df_block.index.isin(common_index)][calib_cols].to_numpy()
             calib_filter = (df_block_calib != tag)
-            calib_filter = calib_filter & (~np.isnan(df_new_calib))
+            calib_filter = calib_filter & (~np.isnan(df_new_calib)) & (~np.isnan(df_block_calib))
             if not calib_filter.any():
                 # Can't calibrate so don't attempt repair
                 logger.info(f"Can't calibrate block starting {start_d} so aborting repair", extra=log_extras)
@@ -3070,11 +3079,11 @@ class PriceHistory:
                 # df2_div_d = df2.loc[str(div_d-td1):str(div_d)]
                 df2_div_d = df2.loc[str(div_d-7*td1):str(div_d)]
                 if len(df2_div_d) == 1:
-                    print("# df2:") ; print(df2)
-                    print(f"# div_idx = {div_idx}")
-                    print(f"# div dt = {div_dt}")
-                    print("# df2_div_d:") ; print(df2_div_d)
-                    print(f"# df2 date range: {df2.index[0]} -> {df2.index[-1]}")
+                    logger.debug(f"df2:\n{df2}")
+                    logger.debug(f"div_idx = {div_idx}")
+                    logger.debug(f"div dt = {div_dt}")
+                    logger.debug(f"df2_div_d:\n{df2_div_d}")
+                    logger.debug(f"df2 date range: {df2.index[0]} -> {df2.index[-1]}")
                     raise Exception('Only 1d of prices - how to apply div-adjust?')
                 div_correct = df2_div_d['Dividends'].iloc[-1]
                 df2_intraday.loc[div_dt, 'Dividends'] = div_correct
@@ -3163,7 +3172,7 @@ class PriceHistory:
         # Fetch the usable two-year 1h window once for every candidate.
         # Restore state after, because history() overwrites it.
         state = (self._history_metadata, self._history_metadata_formatted, self._history_metadata_lazy,
-                 self._dividends, self._splits, self._capital_gains)
+                 self._dividends, self._splits, self._capital_gains, self._last_error)
         log_level = logger.level if hasattr(logger, 'level') else None
         if log_level is not None:
             logger.setLevel(logging.CRITICAL)
@@ -3180,7 +3189,7 @@ class PriceHistory:
             if log_level is not None:
                 logger.setLevel(log_level)
             (self._history_metadata, self._history_metadata_formatted, self._history_metadata_lazy,
-             self._dividends, self._splits, self._capital_gains) = state
+             self._dividends, self._splits, self._capital_gains, self._last_error) = state
         if df_fine is None or df_fine.empty:
             logger.debug("Possible level shifts but no 1h data to check", extra=log_extras)
             return df
