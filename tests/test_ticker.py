@@ -1167,6 +1167,28 @@ class TestTickerMiscFinancials(unittest.TestCase):
         self.assertNotIn(pd.Timestamp("2023-03-31"), data.columns,
                          "a date only the dataIdV2 code has must not add a column")
 
+    def test_ttm_income_stmt_v2_newer_than_legacy(self):
+        """Issue #3147: the dataIdV2 codes can be one quarter ahead of the legacy
+        rows. TTM keeps one column, which must be the newest legacy one."""
+        from unittest.mock import patch, MagicMock
+        import json as _json
+
+        def point(date, value, field="reportedValue"):
+            return {"asOfDate": date, field: {"raw": value}}
+
+        legacy = {"meta": {"type": ["trailingNetIncome"]}, "timestamp": [1788134400],
+                  "trailingNetIncome": [point("2026-08-31", 5.0)]}
+        v2 = {"meta": {"type": ["EQ2CG_TTM"]}, "timestamp": [1795996800],
+              "EQ2CG_TTM": [point("2026-11-30", 9.0, "restatedValue")]}
+
+        for result, date in (([legacy, v2], "2026-08-31"), ([v2], "2026-11-30")):
+            ticker = yf.Ticker("MU", session=self.session)
+            resp = MagicMock()
+            resp.text = _json.dumps({"timeseries": {"result": result}})
+            with patch.object(ticker._fundamentals.financials._data, "cache_get", return_value=resp):
+                data = ticker.get_income_stmt(pretty=False, freq="trailing")
+            self.assertEqual(list(data.columns), [pd.Timestamp(date)])
+
     def test_income_stmt_eps_v2_fallback_chunked(self):
         """The codes are also requested, and used, on the chunked-request path."""
         data, requested, eps_code = self._run_eps_v2_scenario(legacy_eps=False, chunked=True)
