@@ -990,6 +990,31 @@ class TestRepairDivAdjustMissingPrices(unittest.TestCase):
         self.assertAlmostEqual(repaired.loc[day, "Adj Close"], 96.0)
         self.assertTrue(_np.isnan(repaired.loc[day, "Open"]))
 
+    def test_missing_low_does_not_fake_double_adjustment(self):
+        days = _pd.bdate_range("2024-01-02", periods=40, tz=self.tz)
+        df = _pd.DataFrame(index=days)
+        for c in ["Open", "High", "Low", "Close"]:
+            df[c] = 96.0
+        df["Adj Close"] = 96.0
+        df["Volume"] = 1000
+        df["Dividends"] = 0.0
+        df["Stock Splits"] = 0.0
+        # Correctly adjusted $4 dividend
+        cols = ["Open", "High", "Low", "Close", "Adj Close"]
+        df.loc[days[:19], cols] = [102.0, 104.0, 101.0, 102.0, 97.92]
+        df.loc[days[19], cols] = [102.0, 104.0, 99.0, 100.0, 96.0]
+        df.loc[days[20], "Dividends"] = 4.0
+        df.loc[days[19], "Low"] = _np.nan
+
+        ph = yf.scrapers.history.PriceHistory(None, "TEST", self.tz, session=object())
+        ph._history_metadata = {"currency": "USD"}
+        repaired = ph._fix_bad_div_adjust(df, "1d", False, "USD")
+
+        self.assertAlmostEqual(repaired.loc[days[19], "Close"], 100.0)
+        self.assertAlmostEqual(repaired.loc[days[19], "Adj Close"], 96.0)
+        self.assertTrue(_np.isnan(repaired.loc[days[19], "Low"]))
+        self.assertNotIn("Repaired?", repaired.columns)  # nothing to repair
+
 
 class TestRepairMultidayResample(unittest.TestCase):
     # Offline: repair of multi-day intervals fetches 1d then resamples.

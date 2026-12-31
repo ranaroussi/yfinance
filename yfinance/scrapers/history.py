@@ -2000,11 +2000,18 @@ class PriceHistory:
         # But sometimes the original data is bad, e.g. LSE sometimes close < low
         # Can attempt to fix:
         fixed_dates = []
+        # A forward-filled Low or High is not evidence of a double-adjustment
+        imputed_dates = set()
+        if df2_nan_prices is not None:
+            f_imputed = df2_nan_prices[['Low', 'High']].any(axis=1)
+            imputed_dates = set(df2_nan_prices.index[f_imputed].date)
         for i in range(len(div_indices)-1, -1, -1):
             div_idx = div_indices[i]
             if div_idx == 0:
                 continue
             prices_before = df2.iloc[div_idx-1]
+            if prices_before.name.date() in imputed_dates:
+                continue
             diff = prices_before['Low'] - prices_before['Close']
             div = df2['Dividends'].iloc[div_idx]
             if diff > 0 and (diff/div-1)<0.01:
