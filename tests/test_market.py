@@ -1,3 +1,4 @@
+import copy
 import datetime as dt
 import unittest
 from unittest.mock import patch
@@ -84,7 +85,11 @@ class TestMarketStatusParsing(unittest.TestCase):
 
     def _market(self):
         m = yf.Market("US")
-        with patch.object(m, "_fetch_json", side_effect=[self._SUMMARY_PAYLOAD, self._STATUS_PAYLOAD]):
+        with patch.object(
+            m,
+            "_fetch_json",
+            side_effect=[copy.deepcopy(self._SUMMARY_PAYLOAD), copy.deepcopy(self._STATUS_PAYLOAD)],
+        ):
             status = m.status
         return status
 
@@ -103,6 +108,44 @@ class TestMarketStatusParsing(unittest.TestCase):
         status = self._market()
         self.assertEqual(status["tz"].utcoffset(None), dt.timedelta(hours=-5))
         self.assertEqual(str(status["tz"]), "EST")
+
+    def test_error_envelope_does_not_leak_as_data(self):
+        err_payload = {
+            "finance": {
+                "result": None,
+                "error": {"code": "Unauthorized", "description": "Invalid Crumb"},
+            }
+        }
+        m = yf.Market("US")
+        with patch.object(m, "_fetch_json", side_effect=[err_payload, err_payload]):
+            summary = m.summary
+            status = m.status
+        self.assertEqual(summary, {})
+        self.assertIsNone(status)
+
+    def test_retry_succeeds_after_second_request_raises(self):
+        summary_ok = {
+            "marketSummaryResponse": {
+                "result": [{"exchange": "SNP", "regularMarketPrice": 5000}],
+                "error": None,
+            }
+        }
+        status_ok = copy.deepcopy(self._STATUS_PAYLOAD)
+        m = yf.Market("US")
+        with patch.object(
+            m,
+            "_fetch_json",
+            side_effect=[
+                copy.deepcopy(summary_ok),
+                yf.exceptions.YFRateLimitError(),
+                copy.deepcopy(summary_ok),
+                status_ok,
+            ],
+        ):
+            with self.assertRaises(yf.exceptions.YFRateLimitError):
+                _ = m.summary
+            self.assertEqual(m.summary, {"SNP": {"exchange": "SNP", "regularMarketPrice": 5000}})
+            self.assertEqual(m.status["id"], "us")
 
 
 if __name__ == "__main__":
