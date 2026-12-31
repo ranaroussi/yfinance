@@ -1924,6 +1924,29 @@ class PriceHistory:
             return df
         intraday = interval[-1] in ['h', 'm']
 
+        # A missing adjusted price is not evidence that Yahoo missed a dividend.
+        # Fill before the early returns, including when there are no distributions.
+        if interval == '1d':
+            missing = (df['Adj Close'].isna() | df['Adj Close'].eq(0)) & df['Close'].gt(0)
+            if missing.any():
+                df = df.sort_index().copy()
+                missing = missing.reindex(df.index)
+                close = df['Close'].where(df['Close'] > 0)
+                valid = ~missing & np.isfinite(df['Adj Close']) & close.between(df['Low'], df['High'])
+                adj = (df['Adj Close'] / close).where(valid)
+
+                # The ex-date starts a new period. Neither fill may cross it.
+                ex_date = df['Dividends'].ne(0)
+                if 'Capital Gains' in df:
+                    ex_date |= df['Capital Gains'].ne(0)
+                period = ex_date.cumsum()
+                adj = adj.groupby(period).bfill()
+                adj = adj.groupby(period).ffill()
+
+                # Without a factor in this period, leave NaN for reconstruction.
+                df.loc[missing, 'Adj Close'] = close[missing] * adj[missing]
+                df['Repaired?'] = df.get('Repaired?', False) | (missing & adj.notna())
+
         if 'Capital Gains' in df.columns and (df['Capital Gains']>0).any():
             # So there are capital gains. This function only considers dividends. 
             # I don't want to deal with capital gains being wrong as well!
@@ -1957,7 +1980,10 @@ class PriceHistory:
         df2_nan = df2[f_nan].copy()
         df2 = df2[~f_nan].copy()
         # Possible to have dividends with no prices
-        OHLCA = ['Open', 'High', 'Low', 'Close', 'Adj Close']
+        # Never forward-fill daily Adj Close as a price.
+        OHLCA = ['Open', 'High', 'Low', 'Close']
+        if interval != '1d':
+            OHLCA.append('Adj Close')
         f_nan_prices = df2[OHLCA].isna().any(axis=1)
         if f_nan_prices.any():
             # Forward-fill NaN prices. Will restore original values at end.
@@ -1997,11 +2023,11 @@ class PriceHistory:
                 f_huge = f_ninf & (adjClose > close10x)
             df2['Adj Close'] = adjClose
         df2['Adj Close'] = df2['Adj Close'].replace([np.inf, -np.inf], np.nan)
-        df2['Adj'] = df2['Adj Close'] / df2['Close']
-        df2['Adj'] = df2['Adj'].bfill()
-        f_adjClose_na = df2['Adj Close'].isna() & (~df2['Close'].isna())
-        df2.loc[f_adjClose_na, 'Adj Close'] = df2['Adj'][f_adjClose_na] * df2['Close'][f_adjClose_na]
-        df2 = df2.drop('Adj', axis=1)
+        # Keep the existing infinity repair, but don't backfill unresolved daily gaps.
+        f_adjClose_na = f_inf if interval == '1d' else df2['Adj Close'].isna() & df2['Close'].notna()
+        if f_adjClose_na.any():
+            adj = (df2['Adj Close'] / df2['Close']).bfill()
+            df2.loc[f_adjClose_na, 'Adj Close'] = adj[f_adjClose_na] * df2.loc[f_adjClose_na, 'Close']
 
         # Very rarely, the Close (not Adj Close) is already adjusted!
         # Clue is it's often lower than Low. 
@@ -2247,7 +2273,7 @@ class PriceHistory:
             # First, check if Yahoo failed to apply dividend to Adj Close
             pre_adj = df2['Adj Close'].iloc[div_idx-1] / df2['Close'].iloc[div_idx-1]
             post_adj = df2['Adj Close'].iloc[div_idx] / df2['Close'].iloc[div_idx]
-            div_missing_from_adjclose = post_adj == pre_adj
+            div_missing_from_adjclose = isclose(post_adj, pre_adj, rel_tol=1e-12)
 
             # Check if adjustment too small
             present_adj = pre_adj / post_adj
@@ -2348,6 +2374,8 @@ class PriceHistory:
         # Remove phantoms early
         if 'phantom' in div_status_df.columns:
             f_phantom = div_status_df['phantom']
+            if interval == '1d':
+                f_phantom = f_phantom & div_status_df['present adj'].notna()
             # ... but only if no other problems
             f_phantom = f_phantom & (~div_status_df[[c for c in checks if c != 'phantom']].any(axis=1))
             if f_phantom.any():
@@ -2419,6 +2447,26 @@ class PriceHistory:
                     df2 = pd.concat([df2, df2_nan]).sort_index()
                 return df2
             else:
+                # If only the boundary session lacks a factor, bridge one checked dividend.
+                if interval == '1d' and len(df) > 1 and missing.any():
+                    for gap, anchor, ex in [(0, 1, 1), (-1, -2, -1)]:
+                        if not (missing.iat[gap] and valid.iat[anchor] and pd.isna(df['Adj Close'].iat[gap])):
+                            continue
+                        before = df['Close'].iat[ex - 1]
+                        dividend = df['Dividends'].iat[ex]
+                        if not 0 < dividend < before or df['Stock Splits'].iat[ex] != 0:
+                            continue
+                        if not df['Low'].iat[gap] <= df['Close'].iat[gap] <= df['High'].iat[gap]:
+                            continue
+                        # A_before / (C_before - dividend) = A_ex / C_ex.
+                        base = before - dividend
+                        after = df['Close'].iat[ex]
+                        known = df['Adj Close'].iat[anchor]
+                        estimate = known * base / after if gap == 0 else known * after / base
+                        price = df['Close'].iat[gap]
+                        if 0 < known <= df['Close'].iat[anchor] * (1 + 1e-6) and 0 < estimate <= price * (1 + 1e-6):
+                            df.loc[df.index[gap], 'Adj Close'] = min(estimate, price)
+                            df.loc[df.index[gap], 'Repaired?'] = True
                 return df
 
         # Check if the present div-adjustment contradicts price action
@@ -2493,8 +2541,8 @@ class PriceHistory:
                                         reversal_idx = near_indices[i]
                                     else:
                                         reversal_idx = near_indices[0]
-                                    div_date_wrong = True
                                     div_true_date = ratios.index[reversal_idx]
+                                    div_date_wrong = div_true_date != dt
                                     break
                                 elif adjDelta_drop > 0.39*adjDiv:
                                     # Still true that applied adjustment exceeds price action, 
@@ -2794,6 +2842,15 @@ class PriceHistory:
                         adj_exceeds_prices = False
                         cluster.loc[dt, 'adj_exceeds_prices'] = False
                         n_failed_checks -= 1
+
+                if interval == '1d' and pd.isna(row['present adj']):
+                    # Price action can still establish a unit error, but there is
+                    # no measured adjustment to undo on the preceding rows.
+                    if n_failed_checks == 1 and (div_too_big or div_too_small):
+                        scale = 1.0 / currency_divide if div_too_big else currency_divide
+                        df2.loc[dt, 'Dividends'] = row['div'] * scale
+                        df2.loc[dt, 'Repaired?'] = True
+                    continue
 
                 if n_failed_checks == 1:
                     if div_exceeds_adj or adj_exceeds_div:
