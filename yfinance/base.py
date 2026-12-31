@@ -22,8 +22,8 @@
 from __future__ import print_function
 
 import json as _json
+import warnings
 from typing import Optional, Union
-from urllib.parse import quote as urlencode
 
 import numpy as np
 import pandas as pd
@@ -111,7 +111,6 @@ class TickerBase:
         self.session = session or new_session()
         self._tz = None
 
-        self._isin = None
         self._news = {}
         self._shares = None
 
@@ -631,40 +630,9 @@ class TickerBase:
         return df
 
     def get_isin(self) -> Optional[str]:
-        # *** experimental ***
-        if self._isin is not None:
-            return self._isin
-
-        ticker = self.ticker.upper()
-
-        if "-" in ticker or "^" in ticker:
-            self._isin = '-'
-            return self._isin
-
-        q = ticker
-
-        if self._quote.info is None:
-            # Don't print error message cause self._quote.info will print one
-            return None
-        if "shortName" in self._quote.info:
-            q = self._quote.info['shortName']
-
-        url = f'https://markets.businessinsider.com/ajax/SearchController_Suggest?max_results=25&query={urlencode(q)}'
-        data = self._data.cache_get(url=url).text
-
-        search_str = f'"{ticker}|'
-        if search_str not in data:
-            if q.lower() in data.lower():
-                search_str = '"|'
-                if search_str not in data:
-                    self._isin = '-'
-                    return self._isin
-            else:
-                self._isin = '-'
-                return self._isin
-
-        self._isin = data.split(search_str)[1].split('"')[0].split('|')[0]
-        return self._isin
+        warnings.warn("'Ticker.isin' is deprecated: the Business Insider lookup it relied on no longer responds.",
+                      DeprecationWarning)
+        return '-'
 
     def get_news(self, count=10, tab="news") -> list:
         """
