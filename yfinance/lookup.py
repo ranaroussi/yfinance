@@ -54,7 +54,7 @@ class Lookup:
         self._cache = {}
 
     def _fetch_lookup(self, lookup_type="all", count=25) -> dict:
-        cache_key = (lookup_type, count)
+        cache_key = (self.query, lookup_type, count)
         if cache_key in self._cache:
             return self._cache[cache_key]
 
