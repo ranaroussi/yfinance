@@ -615,6 +615,9 @@ class PriceHistory:
                 dividends.index = pd.to_datetime(dividends.index.date).tz_localize(tz_exchange, ambiguous=True, nonexistent='shift_forward')
             if splits.shape[0] > 0:
                 splits.index = pd.to_datetime(splits.index.date).tz_localize(tz_exchange, ambiguous=True, nonexistent='shift_forward')
+            for events in (self._dividends, self._splits, self._capital_gains):
+                if not events.empty:
+                    events.index = pd.to_datetime(events.index.date).tz_localize(tz_exchange, ambiguous=True, nonexistent='shift_forward').rename('Date')
 
         # Combine
         df = quotes.sort_index()
