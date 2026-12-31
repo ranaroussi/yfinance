@@ -90,6 +90,17 @@ class TestNumpyScreenerOperands(unittest.TestCase):
         payload = json.loads(json.dumps(query.to_dict()))
         self.assertEqual(payload['operands'][1], 2**63 + 1)
 
+    def test_bool_operands_rejected_for_numeric_comparisons(self):
+        for operator in ['GT', 'LT', 'GTE', 'LTE']:
+            for value in [True, False]:
+                with self.subTest(operator=operator, value=value):
+                    with self.assertRaises(TypeError):
+                        EquityQuery(operator, ['eodprice', value])
+        for low, high in [(False, 10), (0, True), (False, True)]:
+            with self.subTest(operator='BTWN', low=low, high=high):
+                with self.assertRaises(TypeError):
+                    EquityQuery('BTWN', ['eodprice', low, high])
+
 
 if __name__ == '__main__':
     unittest.main()
