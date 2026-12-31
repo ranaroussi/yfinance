@@ -288,23 +288,10 @@ class FastInfo:
         if self._prev_close is not None:
             return self._prev_close
         prices = self._get_1wk_1h_prepost_prices()
-        fail = False
-        if prices.empty:
-            fail = True
-        else:
+        if not prices.empty:
             prices = prices[["Close"]].groupby(prices.index.date).last()
-            if prices.shape[0] < 2:
-                # Very few symbols have previousClose despite no
-                # no trading data e.g. 'QCSTIX'.
-                fail = True
-            else:
+            if prices.shape[0] >= 2:
                 self._prev_close = float(prices["Close"].iloc[-2])
-        if fail:
-            # Fallback to original info[] if available.
-            self._tkr.info  # trigger fetch
-            k = "previousClose"
-            if self._tkr._quote._retired_info is not None and k in self._tkr._quote._retired_info:
-                self._prev_close = self._tkr._quote._retired_info[k]
         return self._prev_close
 
     @property
@@ -317,15 +304,7 @@ class FastInfo:
             # so backup option is hourly history:
             prices = self._get_1wk_1h_reg_prices()
             prices = prices[["Close"]].groupby(prices.index.date).last()
-        if prices.shape[0] < 2:
-            # Very few symbols have regularMarketPreviousClose despite no
-            # no trading data. E.g. 'QCSTIX'.
-            # So fallback to original info[] if available.
-            self._tkr.info  # trigger fetch
-            k = "regularMarketPreviousClose"
-            if self._tkr._quote._retired_info is not None and k in self._tkr._quote._retired_info:
-                self._reg_prev_close = self._tkr._quote._retired_info[k]
-        else:
+        if prices.shape[0] >= 2:
             self._reg_prev_close = float(prices["Close"].iloc[-2])
         return self._reg_prev_close
 
@@ -492,15 +471,7 @@ class FastInfo:
             else:
                 raise
 
-        if shares is None:
-            # Very few symbols have marketCap despite no share count.
-            # E.g. 'BTC-USD'
-            # So fallback to original info[] if available.
-            self._tkr.info
-            k = "marketCap"
-            if self._tkr._quote._retired_info is not None and k in self._tkr._quote._retired_info:
-                self._mcap = self._tkr._quote._retired_info[k]
-        else:
+        if shares is not None:
             # last_price is in pence/cents for some exchanges (GBp, ZAc, ILA)
             self._mcap = float(shares * self.last_price * _CURRENCY_CONVERSIONS.get(self.currency, 1))
         return self._mcap
@@ -512,7 +483,6 @@ class Quote:
         self._symbol = symbol
 
         self._info = None
-        self._retired_info = None
         self._recommendations = None
         self._upgrades_downgrades = None
         self._top_analysts = None
