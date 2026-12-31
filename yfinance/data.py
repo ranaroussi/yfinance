@@ -1,5 +1,6 @@
 import functools
 from functools import lru_cache
+import json
 import socket
 import time as _time
 
@@ -14,6 +15,18 @@ from .config import YfConfig
 import threading
 
 from .exceptions import YFException, YFDataException, YFRateLimitError
+
+
+def _decode_json(response, logger, label, error_message, *, fallback=None):
+    if response is None or "Will be right back" in response.text:
+        raise YFDataException("*** YAHOO! FINANCE IS CURRENTLY DOWN! ***")
+    try:
+        return response.json()
+    except json.JSONDecodeError:
+        if not YfConfig.debug.hide_exceptions:
+            raise
+        logger.error(f"{label}: {error_message}")
+        return {} if fallback is None else fallback
 
 
 def _is_transient_error(exception):
