@@ -31,7 +31,7 @@ import threading
 from functools import wraps
 from inspect import getmembers
 from types import FunctionType
-from typing import List, Optional
+from typing import Iterable, List, Optional
 import warnings
 
 import numpy as _np
@@ -401,7 +401,7 @@ def format_quarterly_financial_statement(_statement, level_detail, order):
     return _statement
 
 
-def camel2title(strings: List[str], sep: str = ' ', acronyms: Optional[List[str]] = None) -> List[str]:
+def camel2title(strings: Iterable[str], sep: str = ' ', acronyms: Optional[Iterable[str]] = None) -> List[str]:
     if isinstance(strings, str) or not hasattr(strings, '__iter__'):
         raise TypeError("camel2title() 'strings' argument must be iterable of strings")
     # Materialise so generators and other one-shot iterables work too;

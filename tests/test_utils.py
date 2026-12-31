@@ -94,9 +94,11 @@ class TestUtils(unittest.TestCase):
         )
 
     def test_camel2title_rejects_non_strings(self):
-        with self.assertRaises(TypeError):
+        # The error must name the offending argument; a bare TypeError
+        # from inside re would not distinguish the two cases.
+        with self.assertRaisesRegex(TypeError, "'strings'"):
             camel2title(["freeCashFlow", 1])
-        with self.assertRaises(TypeError):
+        with self.assertRaisesRegex(TypeError, "'acronyms'"):
             camel2title(["freeCashFlow"], acronyms=["EBITDA", 1])
 
 
