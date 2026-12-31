@@ -1143,6 +1143,9 @@ class PriceHistory:
                 self._history_metadata,
                 self._history_metadata_formatted,
                 self._history_metadata_lazy,
+                self._dividends,
+                self._splits,
+                self._capital_gains,
             )
             try:
                 df_fine = self.history(start=fetch_start, end=fetch_end, interval=sub_interval, auto_adjust=False, actions=True, prepost=prepost, repair=True)
@@ -1152,6 +1155,9 @@ class PriceHistory:
                     self._history_metadata,
                     self._history_metadata_formatted,
                     self._history_metadata_lazy,
+                    self._dividends,
+                    self._splits,
+                    self._capital_gains,
                 ) = saved_metadata
                 if hasattr(logger, 'level'):
                     logger.setLevel(log_level)

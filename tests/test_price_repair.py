@@ -3,6 +3,8 @@ from tests.context import session_gbl
 from yfinance.scrapers.history import PriceHistory
 from yfinance.utils import _dts_in_same_interval
 
+import copy
+
 import unittest
 import pytest
 from unittest import mock
@@ -1241,6 +1243,58 @@ class TestRepairFailedFetch(unittest.TestCase):
         self.assertEqual(requests, ["1d", "1h"])
         self.assertEqual(len(df), 40)
         self.assertIsNone(ph._last_error)
+
+    def test_failed_reconstruct_preserves_daily_data(self):
+        close = [100.0 + 0.5 * i for i in range(40)]
+        volume = [1_000_000] * 40
+        volume[-1] = 0
+        ph, requests = self._make_price_history(close, volume)
+        df = ph.history(period="3mo", interval="1d", repair=True, auto_adjust=False)
+        self.assertEqual(requests[0], "1d")
+        self.assertGreater(len(requests), 1)
+        self.assertEqual(set(requests[1:]), {"1h"})
+        self.assertEqual(len(df), 40)
+        _np.testing.assert_allclose(df["Close"].iloc[:-1], close[:-1])
+        self.assertEqual(ph._history_metadata["currency"], "USD")
+        self.assertIsNone(ph._last_error)
+
+    def test_reconstruct_preserves_corporate_actions(self):
+        for nested_fails in (False, True):
+            with self.subTest(nested_fails=nested_fails):
+                close = [100.0 + 0.5 * i for i in range(40)]
+                volume = [1_000_000] * 40
+                volume[-5] = 0
+                ph, _ = self._make_price_history(close, volume)
+                original_get = ph._data.get
+                requests = []
+
+                def get(url, params=None, timeout=None):
+                    response = copy.deepcopy(original_get(url, params={**params, "interval": "1d"}, timeout=timeout).json())
+                    requests.append(params["interval"])
+                    result = response["chart"]["result"][0]
+                    timestamps = result["timestamp"]
+                    if params["interval"] == "1d":
+                        result["events"] = {
+                            "dividends": {str(timestamps[10]): {"date": timestamps[10], "amount": 0.5}},
+                            "splits": {str(timestamps[15]): {"date": timestamps[15], "numerator": 1, "denominator": 1, "splitRatio": "1:1"}},
+                        }
+                    elif nested_fails:
+                        return mock.Mock(text="", json=lambda: {"chart": {"result": None, "error": {"code": "Bad Request", "description": "simulated failure"}}})
+                    else:
+                        result["indicators"]["quote"][0]["volume"] = [1_000_000] * 40
+                    return mock.Mock(text="", json=lambda: response)
+
+                ph._data.get = get
+                ph._data.cache_get = get
+                df = ph.history(period="3mo", interval="1d", repair=True, actions=True, auto_adjust=False)
+                self.assertIn("1h", requests)
+                self.assertEqual(len(df), 40)
+                self.assertEqual(ph._history_metadata["currency"], "USD")
+                self.assertEqual(list(ph._dividends), [0.5])
+                self.assertEqual(list(ph._splits), [1.0])
+                self.assertIsNotNone(ph._capital_gains)
+                self.assertEqual(df["Dividends"].iloc[10], 0.5)
+                self.assertIsNone(ph._last_error)
 
     def test_level_shift(self):
         # 15x drop without a split, so _fix_unexplained_level_shifts() fetches 1h
