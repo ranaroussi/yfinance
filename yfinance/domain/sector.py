@@ -3,9 +3,8 @@ from __future__ import print_function
 import pandas as _pd
 from typing import Dict, Optional
 
-from ..config import YfConfig
 from ..const import SECTOR_INDUSTY_MAPPING_LC
-from ..utils import dynamic_docstring, generate_list_table_from_dict, get_yf_logger
+from ..utils import dynamic_docstring, generate_list_table_from_dict
 
 from .domain import Domain, _QUERY_URL_
 
@@ -14,6 +13,8 @@ class Sector(Domain):
     Represents a financial market sector and allows retrieval of sector-related data 
     such as top ETFs, top mutual funds, and industry data.
     """
+
+    _domain = "sector"
 
     def __init__(self, key, session=None, region: str = "US"):
         """
@@ -122,34 +123,7 @@ class Sector(Domain):
                               ) for i in industries if i.get('name') != 'All Industries']
         return _pd.DataFrame(industries_values, columns=industries_column).set_index('key')
 
-    def _fetch_and_parse(self) -> None:
-        """
-        Fetches and parses sector data from the API.
-
-        Fetches data for the sector and parses the top ETFs, top mutual funds, 
-        and industries within the sector. Stores the parsed data in the corresponding
-        attributes `_top_etfs`, `_top_mutual_funds`, and `_industries`.
-
-        Raises:
-            Exception: If fetching or parsing the sector data fails.
-        """
-        result = None
-        
-        try:
-            result = self._fetch(self._query_url)
-            data = result['data']
-            self._parse_and_assign_common(data)
-
-            self._top_etfs = self._parse_top_etfs(data.get('topETFs', {}))
-            self._top_mutual_funds = self._parse_top_mutual_funds(data.get('topMutualFunds', {}))
-            self._industries = self._parse_industries(data.get('industries', {}))
-
-        except Exception as e:
-            if not YfConfig.debug.hide_exceptions:
-                raise
-            logger = get_yf_logger()
-            logger.error(f"Failed to get sector data for '{self._key}' reason: {e}")
-            logger.debug("Got response: ")
-            logger.debug("-------------")
-            logger.debug(f" {result}")
-            logger.debug("-------------")
+    def _parse_domain(self, data: Dict) -> None:
+        self._top_etfs = self._parse_top_etfs(data.get('topETFs', {}))
+        self._top_mutual_funds = self._parse_top_mutual_funds(data.get('topMutualFunds', {}))
+        self._industries = self._parse_industries(data.get('industries', {}))

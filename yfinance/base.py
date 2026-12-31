@@ -22,8 +22,8 @@
 from __future__ import print_function
 
 import json as _json
+import warnings
 from typing import Optional, Union
-from urllib.parse import quote as urlencode
 
 import numpy as np
 import pandas as pd
@@ -32,9 +32,9 @@ from ._http import requests, new_session
 
 from . import utils, cache
 from .const import _MIC_TO_YAHOO_SUFFIX, _SENTINEL_
-from .data import YfData
+from .data import YfData, _decode_json
 from .config import YfConfig
-from .exceptions import YFDataException, YFEarningsDateMissing, YFRateLimitError
+from .exceptions import YFEarningsDateMissing, YFRateLimitError
 from .live import WebSocket
 from .scrapers.analysis import Analysis
 from .scrapers.fundamentals import Fundamentals
@@ -111,7 +111,6 @@ class TickerBase:
         self.session = session or new_session()
         self._tz = None
 
-        self._isin = None
         self._news = {}
         self._shares = None
 
@@ -631,40 +630,9 @@ class TickerBase:
         return df
 
     def get_isin(self) -> Optional[str]:
-        # *** experimental ***
-        if self._isin is not None:
-            return self._isin
-
-        ticker = self.ticker.upper()
-
-        if "-" in ticker or "^" in ticker:
-            self._isin = '-'
-            return self._isin
-
-        q = ticker
-
-        if self._quote.info is None:
-            # Don't print error message cause self._quote.info will print one
-            return None
-        if "shortName" in self._quote.info:
-            q = self._quote.info['shortName']
-
-        url = f'https://markets.businessinsider.com/ajax/SearchController_Suggest?max_results=25&query={urlencode(q)}'
-        data = self._data.cache_get(url=url).text
-
-        search_str = f'"{ticker}|'
-        if search_str not in data:
-            if q.lower() in data.lower():
-                search_str = '"|'
-                if search_str not in data:
-                    self._isin = '-'
-                    return self._isin
-            else:
-                self._isin = '-'
-                return self._isin
-
-        self._isin = data.split(search_str)[1].split('"')[0].split('|')[0]
-        return self._isin
+        warnings.warn("'Ticker.isin' is deprecated: the Business Insider lookup it relied on no longer responds.",
+                      DeprecationWarning)
+        return '-'
 
     def get_news(self, count=10, tab="news") -> list:
         """
@@ -738,16 +706,9 @@ class TickerBase:
                 "query": _NEWS_GRAPHQL_QUERY_,
                 "variables": {**variables, "mlRecsFirst": count - len(news), "after": after},
             }
-            data = self._data.post(_NEWS_GRAPHQL_URL_, body=body, headers=headers)
-            if data is None or "Will be right back" in data.text:
-                raise YFDataException("*** YAHOO! FINANCE IS CURRENTLY DOWN! ***")
-            try:
-                data = data.json()
-            except _json.JSONDecodeError:
-                if not YfConfig.debug.hide_exceptions:
-                    raise
-                logger.error(f"{self.ticker}: Failed to retrieve the news and received faulty response instead.")
-                data = {}
+            response = self._data.post(_NEWS_GRAPHQL_URL_, body=body, headers=headers)
+            data = _decode_json(response, logger, self.ticker,
+                                "Failed to retrieve the news and received faulty response instead.")
 
             stream = ((data.get("data") or {}).get("lightyearList") or {}).get("main") or {}
             edges = stream.get("edges") or []
