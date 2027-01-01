@@ -73,9 +73,9 @@ class QueryBase(ABC):
             raise ValueError('Operand must be length 3 for BTWN')
         if  not any(operand[0] in fields_by_type for fields_by_type in self.valid_fields.values()):
             raise ValueError(f'Invalid field for {type(self)}')
-        if isinstance(operand[1], numbers.Real) is False:
+        if not isinstance(operand[1], numbers.Real) or isinstance(operand[1], bool):
             raise TypeError('Invalid comparison type for BTWN')
-        if isinstance(operand[2], numbers.Real) is False:
+        if not isinstance(operand[2], numbers.Real) or isinstance(operand[2], bool):
             raise TypeError('Invalid comparison type for BTWN')
 
     def _validate_gt_lt(self, operand: List[Union[str, numbers.Real]]) -> None:
@@ -83,7 +83,7 @@ class QueryBase(ABC):
             raise ValueError('Operand must be length 2 for GT/LT')
         if  not any(operand[0] in fields_by_type for fields_by_type in self.valid_fields.values()):
             raise ValueError(f'Invalid field for {type(self)} "{operand[0]}"')
-        if isinstance(operand[1], numbers.Real) is False:
+        if not isinstance(operand[1], numbers.Real) or isinstance(operand[1], bool):
             raise TypeError('Invalid comparison type for GT/LT')
 
     def _validate_isin_operand(self, operand: List['QueryBase']) -> None:
