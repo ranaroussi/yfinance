@@ -34,6 +34,15 @@ Network
 
      yf.config.network.proxy = "PROXY_SERVER"
 
+  To use a different proxy for each request, set a function that returns one:
+
+  .. code-block:: python
+
+     import random
+
+     proxies = ["PROXY_SERVER_1", "PROXY_SERVER_2"]
+     yf.config.network.proxy = lambda: random.choice(proxies)
+
 * **retries** - Configure automatic retry for transient network errors. The retry mechanism uses exponential backoff (1s, 2s, 4s...).
 
   .. code-block:: python
