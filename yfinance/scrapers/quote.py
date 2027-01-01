@@ -734,7 +734,6 @@ class Quote:
     def _fetch_info(self):
         if self._already_fetched:
             return
-        self._already_fetched = True
         modules = ['financialData', 'quoteType', 'defaultKeyStatistics', 'assetProfile', 'summaryDetail']
         result = self._fetch(modules=modules)
         additional_info = self._fetch_additional_info(_DEFAULT_TIMEOUT)
@@ -790,6 +789,7 @@ class Quote:
             return v2
 
         self._info = {k: _format(k, v) for k, v in query1_info.items()}
+        self._already_fetched = True
 
     def _fetch_valuation_measures(self, freq="quarterly"):
         # Valuation measures come from the fundamentals-timeseries API (the same
