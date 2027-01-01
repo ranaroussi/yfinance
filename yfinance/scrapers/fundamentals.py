@@ -7,7 +7,7 @@ from yfinance import utils, const
 from yfinance._http import HTTPError
 from yfinance.config import YfConfig
 from yfinance.data import YfData
-from yfinance.exceptions import YFException, YFNotImplementedError
+from yfinance.exceptions import YFException, YFNotImplementedError, YFRateLimitError
 from yfinance.scrapers.quote import _QUOTE_SUMMARY_URL_
 
 class Fundamentals:
@@ -112,6 +112,9 @@ class Financials:
 
             if statement is not None:
                 return statement
+        except YFRateLimitError:
+            # Must propagate this
+            raise
         except YFException as e:
             if not YfConfig.debug.hide_exceptions:
                 raise
@@ -128,6 +131,8 @@ class Financials:
 
         try:
             return self._get_financials_time_series(timescale, keys, v2_keys)
+        except YFRateLimitError:
+            raise
         except Exception:
             if not YfConfig.debug.hide_exceptions:
                 raise
@@ -166,6 +171,9 @@ class Financials:
         else:
             try:
                 data_raw = self._fetch_fundamentals_payload(full_url)
+            except YFRateLimitError:
+                # Not a URL length problem, so more requests won't help
+                raise
             except Exception as e:
                 utils.get_yf_logger().debug(
                     f"{self._symbol}: single-URL fundamentals fetch failed ({type(e).__name__}); "

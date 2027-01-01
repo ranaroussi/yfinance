@@ -10,7 +10,7 @@ from yfinance import utils
 from yfinance.config import YfConfig
 from yfinance.const import quote_summary_valid_modules, _BASE_URL_, _QUERY1_URL_
 from yfinance.data import YfData, _DEFAULT_TIMEOUT
-from yfinance.exceptions import YFDataException, YFException
+from yfinance.exceptions import YFDataException, YFException, YFRateLimitError
 from yfinance.scrapers.history import _CURRENCY_CONVERSIONS
 
 info_retired_keys_price = {"currentPrice", "dayHigh", "dayLow", "open", "previousClose", "volume", "volume24Hr"}
@@ -818,6 +818,9 @@ class Quote:
             # benefit from response caching for the same timeseries endpoint.
             response = self._data.cache_get(url, params=params)
             data = json.loads(response.text)
+        except YFRateLimitError:
+            # Must propagate this
+            raise
         except Exception as e:
             if not YfConfig.debug.hide_exceptions:
                 raise
