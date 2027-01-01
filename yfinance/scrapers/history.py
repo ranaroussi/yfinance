@@ -1142,10 +1142,28 @@ class PriceHistory:
             # If this fetch fails then only this repair is skipped, so don't let
             # it set _last_error: download() would report the ticker as failed.
             last_error = self._last_error
-            df_fine = self.history(start=fetch_start, end=fetch_end, interval=sub_interval, auto_adjust=False, actions=True, prepost=prepost, repair=True)
-            self._last_error = last_error
-            if hasattr(logger, 'level'):
-                logger.setLevel(log_level)
+            saved_metadata = (
+                self._history_metadata,
+                self._history_metadata_formatted,
+                self._history_metadata_lazy,
+                self._dividends,
+                self._splits,
+                self._capital_gains,
+            )
+            try:
+                df_fine = self.history(start=fetch_start, end=fetch_end, interval=sub_interval, auto_adjust=False, actions=True, prepost=prepost, repair=True)
+                self._last_error = last_error
+            finally:
+                (
+                    self._history_metadata,
+                    self._history_metadata_formatted,
+                    self._history_metadata_lazy,
+                    self._dividends,
+                    self._splits,
+                    self._capital_gains,
+                ) = saved_metadata
+                if hasattr(logger, 'level'):
+                    logger.setLevel(log_level)
             if df_fine is None or df_fine.empty:
                 msg = f"Cannot reconstruct block starting {start_dt if intraday else start_d}, too old, Yahoo will reject request for finer-grain data"
                 logger.info(msg, extra=log_extras)
