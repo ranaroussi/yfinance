@@ -423,13 +423,16 @@ class Calendars:
             if not most_active_qy.is_empty:
                 query.append(most_active_qy)
 
-        return self._get_data(
+        result = self._get_data(
             calendar_type="sp_earnings",
             query=query,
             limit=limit,
             offset=offset,
             force=force,
-        ).sort_values('Event Start Date', ascending=False)
+        ).sort_values('Event Start Date', ascending=False, kind='stable')
+        # Cache the sorted result, so property `earnings_calendar` returns the same order
+        self.calendars["sp_earnings"] = result
+        return result
 
     @log_indent_decorator
     def get_ipo_info_calendar(
