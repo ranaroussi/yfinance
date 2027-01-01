@@ -5,6 +5,7 @@ from typing import Dict, List, Optional
 from ..config import YfConfig
 from ..const import _QUERY1_URL_
 from ..data import YfData
+from ..exceptions import YFRateLimitError
 from ..ticker import Ticker
 from ..utils import get_yf_logger
 
@@ -192,6 +193,9 @@ class Domain(ABC):
             data = result['data']
             self._parse_and_assign_common(data)
             self._parse_domain(data)
+        except YFRateLimitError:
+            # Must propagate this
+            raise
         except Exception as e:
             if not YfConfig.debug.hide_exceptions:
                 raise
