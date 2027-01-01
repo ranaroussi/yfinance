@@ -4305,5 +4305,7 @@ class PriceHistory:
                 df2['Volume'] = df2['Volume'].round(0).astype('int')
 
         if len(df2_nan) > 0:
+            if 'Repaired?' not in df2_nan.columns:
+                df2_nan['Repaired?'] = False
             df2 = pd.concat([df2, df2_nan])
         return df2.sort_index()

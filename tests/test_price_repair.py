@@ -1015,6 +1015,26 @@ class TestPriceRepairLevelShift(unittest.TestCase):
         if 'Repaired?' in repaired_df.columns:
             self.assertFalse(repaired_df['Repaired?'].any())
 
+    def test_repair_unexplained_level_shift_with_empty_row(self):
+        # BANSALWIRE.NS: Yahoo returned a row without prices for a market holiday.
+        # It must not be left with Repaired?=NaN, which crashed _fix_unit_switch().
+        tkr = 'SOXS'
+        df_bad = self._load(tkr, "1d-bad-level-shift", "Date")
+        df_1h = self._load(tkr, "1h-bad-level-shift", "Datetime")
+        self._shift_to_recent([df_bad, df_1h])
+        dt_empty = df_bad.index[1]
+        df_bad.loc[dt_empty, ["Open", "High", "Low", "Close", "Adj Close"]] = _np.nan
+
+        repaired_df, _ = self._repair(tkr, df_bad, df_1h)
+
+        self.assertTrue(repaired_df['Repaired?'].any())
+        self.assertEqual(repaired_df['Repaired?'].dtype, bool)
+        self.assertFalse(repaired_df.loc[dt_empty, 'Repaired?'])
+
+        ph = PriceHistory(None, tkr, self.tz, session=object())
+        ph._history_metadata = {'currency': 'USD'}
+        ph._fix_unit_switch(repaired_df, "1d", self.tz)
+
 
 class TestRepairMultidayResample(unittest.TestCase):
     # Offline: repair of multi-day intervals fetches 1d then resamples.
