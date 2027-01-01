@@ -1963,8 +1963,8 @@ class PriceHistory:
         OHLCA = ['Open', 'High', 'Low', 'Close', 'Adj Close']
         f_nan_prices = df2[OHLCA].isna().any(axis=1)
         if f_nan_prices.any():
-            # Forward-fill NaN prices. Will restore original values at end.
-            df2_nan_prices = df2.loc[f_nan_prices, OHLCA].copy()
+            # Forward-fill NaN prices. Will set them back to NaN at end.
+            df2_nan_prices = df2.loc[f_nan_prices, OHLCA].isna()
             df2.loc[:, OHLCA] = df2.loc[:, OHLCA].ffill()
         else:
             df2_nan_prices = None
@@ -2012,11 +2012,18 @@ class PriceHistory:
         # But sometimes the original data is bad, e.g. LSE sometimes close < low
         # Can attempt to fix:
         fixed_dates = []
+        # A forward-filled Low or High is not evidence of a double-adjustment
+        imputed_dates = set()
+        if df2_nan_prices is not None:
+            f_imputed = df2_nan_prices[['Low', 'High']].any(axis=1)
+            imputed_dates = set(df2_nan_prices.index[f_imputed].date)
         for i in range(len(div_indices)-1, -1, -1):
             div_idx = div_indices[i]
             if div_idx == 0:
                 continue
             prices_before = df2.iloc[div_idx-1]
+            if prices_before.name.date() in imputed_dates:
+                continue
             diff = prices_before['Low'] - prices_before['Close']
             div = df2['Dividends'].iloc[div_idx]
             if diff > 0 and (diff/div-1)<0.01:
@@ -2391,7 +2398,8 @@ class PriceHistory:
         if not div_status_df[checks].any().any():
             # Perfect
             if df2_nan_prices is not None:
-                df2.loc[df2_nan_prices.index, OHLCA] = df2_nan_prices
+                dts = df2_nan_prices.index
+                df2.loc[dts, OHLCA] = df2.loc[dts, OHLCA].mask(df2_nan_prices)
             if df_modified:
                 if intraday:
                     # Carefully apply repairs to original intraday df
@@ -2743,7 +2751,8 @@ class PriceHistory:
                 df2 = df2_intraday
 
             if df2_nan_prices is not None:
-                df2.loc[df2_nan_prices.index, OHLCA] = df2_nan_prices
+                dts = df2_nan_prices.index
+                df2.loc[dts, OHLCA] = df2.loc[dts, OHLCA].mask(df2_nan_prices)
             if not df2_nan.empty:
                 df2 = pd.concat([df2, df2_nan]).sort_index()
             return df2
@@ -3104,7 +3113,8 @@ class PriceHistory:
             df2 = df2_intraday
 
         if df2_nan_prices is not None:
-            df2.loc[df2_nan_prices.index, OHLCA] = df2_nan_prices
+            dts = df2_nan_prices.index
+            df2.loc[dts, OHLCA] = df2.loc[dts, OHLCA].mask(df2_nan_prices)
         if not df2_nan.empty:
             df2 = pd.concat([df2, df2_nan]).sort_index()
 
