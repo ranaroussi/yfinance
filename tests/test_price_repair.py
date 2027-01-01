@@ -439,7 +439,7 @@ class TestPriceRepair(unittest.TestCase):
         self.assertEqual(requested, ['1h'])
         for c in ["Open", "Low", "High", "Close"]:
             try:
-                self.assertTrue(_np.isclose(repaired_df[c], correct_df[c], rtol=5e-3).all())
+                self.assertTrue(_np.isclose(repaired_df[c], correct_df[c], rtol=5e-4).all())
             except Exception:
                 print(f"# column = {c}")
                 print("# correct:"); print(correct_df[c])
