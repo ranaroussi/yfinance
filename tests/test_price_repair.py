@@ -4,6 +4,7 @@ from yfinance.scrapers.history import PriceHistory
 from yfinance.utils import _dts_in_same_interval
 
 import unittest
+import pytest
 from unittest import mock
 
 import os
@@ -25,6 +26,7 @@ class TestPriceRepairAssumptions(unittest.TestCase):
         if cls.session is not None:
             cls.session.close()
 
+    @pytest.mark.network
     def test_resampling(self):
         for tkr in ['GOOGL', 'GLEN.L', '2330.TW']:
             dat = yf.Ticker(tkr, session=self.session)
@@ -108,6 +110,28 @@ class TestPriceRepairAssumptions(unittest.TestCase):
                         print(dfr[['Open', 'Close', 'Volume']].iloc[-5:])
                         self.assertFalse(True)
 
+    def test_resample_quarterly_localized_months(self):
+        tz = 'America/New_York'
+        history = PriceHistory(data=None, ticker='TEST', tz=tz)
+        index = _pd.DatetimeIndex(['2020-02-03', '2020-03-02', '2020-04-01', '2020-05-01'], tz=tz)
+        daily = _pd.DataFrame({col: [1, 2, 4, 8] for col in ['Open', 'High', 'Low', 'Close', 'Volume']}, index=index)
+
+        # Simulate localized %b without changing the process locale.
+        with mock.patch.object(_pd.Timestamp, 'strftime', return_value='2月'), \
+                mock.patch('yfinance.scrapers.history._datetime') as clock:
+            now = clock.datetime.now.return_value
+            now.month = 3
+            now.strftime.return_value = '3月'
+            for period, labels, volume in [
+                ('max', ['2020-02-01', '2020-05-01'], [7, 8]),
+                ('ytd', ['2020-01-01', '2020-04-01'], [3, 12]),
+                (None, ['2019-12-01', '2020-03-01'], [1, 14]),
+            ]:
+                with self.subTest(period=period):
+                    bars = history._resample(daily, '1d', '3mo', period)
+                    self.assertTrue(bars.index.equals(_pd.DatetimeIndex(labels, tz=tz)))
+                    self.assertEqual(bars['Volume'].tolist(), volume)
+
     def test_resample_weekly_ytd_uses_local_january_first(self):
         tz = 'America/New_York'
         history = PriceHistory(data=None, ticker='TEST', tz=tz)
@@ -131,6 +155,7 @@ class TestPriceRepairAssumptions(unittest.TestCase):
         _pd.testing.assert_frame_equal(weekly, expected)
 
 
+@pytest.mark.network
 class TestPriceRepair(unittest.TestCase):
     session = None
 
@@ -155,6 +180,37 @@ class TestPriceRepair(unittest.TestCase):
         reconstructed = dat._lazy_load_price_history()._reconstruct_intervals_batch(data, "1wk", True)
         self.assertIsInstance(reconstructed, _pd.DataFrame, "data has wrong type")
         self.assertFalse(data.empty, "data is empty")
+
+    def test_reconstruct_daily_missing_open(self):
+        # Issue #3131: exclude missing prices from calibration on either side.
+        tz = "Europe/London"
+        dates = _pd.bdate_range(end=_pd.Timestamp.now(tz=tz).date() - _dt.timedelta(days=7),
+                                periods=5, tz=tz)
+        target = dates[2]
+        for missing in ("daily", "hourly", None):
+            with self.subTest(missing=missing):
+                daily = _pd.DataFrame({
+                    "Open": 100., "High": 105., "Low": 98., "Close": 102.,
+                    "Adj Close": 102., "Volume": 1000, "Dividends": 0.,
+                    "Stock Splits": 0., "Repaired?": False,
+                }, index=dates)
+                hourly = daily.copy()
+                hourly.index += _pd.Timedelta(hours=9)
+                hourly[["Open", "High", "Low", "Close", "Adj Close"]] /= 100
+                daily.loc[target, "High"] = -1  # Tagged for reconstruction
+                if missing == "daily":
+                    daily.loc[target, "Open"] = _np.nan
+                elif missing == "hourly":
+                    hourly.loc[hourly.index[2], "Open"] = _np.nan
+
+                ph = PriceHistory(None, "TEST", tz, session=object())
+                with mock.patch.object(ph, "history", return_value=hourly):
+                    result = ph._reconstruct_intervals_batch(daily, "1d", prepost=False)
+
+                self.assertAlmostEqual(result.loc[target, "High"], 105.)
+                self.assertTrue(result.loc[target, "Repaired?"])
+                _pd.testing.assert_series_equal(result["Open"], daily["Open"])
+                _pd.testing.assert_series_equal(result["Close"], daily["Close"])
 
     def test_reconstruct_2m(self):
         # 2m repair requires 1m data.
@@ -1051,6 +1107,156 @@ class TestRepairMultidayResample(unittest.TestCase):
                 self.assertNotIn("Dividends", df.columns)
                 self.assertNotIn("Stock Splits", df.columns)
                 self._check_resampled(df, interval, days, close)
+
+
+class TestPriceRepairZeroesPrepost(unittest.TestCase):
+    # Offline: the 1h data used for reconstruction is built here, not fetched.
+    tz = "America/New_York"
+
+    def _days(self):
+        # Repair only checks last 2 years, so use last week
+        monday = _pd.Timestamp(_dt.date.today()).tz_localize(self.tz).normalize()
+        monday -= _pd.Timedelta(days=monday.weekday() + 7)
+        return [monday + _pd.Timedelta(days=i) for i in range(5)]
+
+    def _bar(self, o, hi, lo, c, v):
+        return {"Open": o, "High": hi, "Low": lo, "Close": c, "Adj Close": c, "Volume": v,
+                "Dividends": 0.0, "Stock Splits": 0.0}
+
+    def _repair(self, df_1d, bars_1h, has_prepost, dt_bad):
+        # bars_1h: list of (datetime, bar, is_regular_hours)
+        df_1h = _pd.DataFrame([b for _, b, _ in bars_1h], index=_pd.DatetimeIndex([dt for dt, _, _ in bars_1h]))
+        df_1h["Repaired?"] = False
+        f_regular = _np.array([r for _, _, r in bars_1h])
+        requested = []
+
+        def fake_history(ph, *args, **kwargs):
+            requested.append((kwargs['interval'], kwargs['prepost']))
+            start = _pd.Timestamp(kwargs['start']).tz_localize(self.tz)
+            end = _pd.Timestamp(kwargs['end']).tz_localize(self.tz)
+            f = (df_1h.index >= start) & (df_1h.index < end)
+            if not kwargs['prepost']:
+                f = f & f_regular
+            return df_1h[f]
+
+        df_bad = df_1d.copy()
+        df_bad.loc[dt_bad, ["Open", "High", "Low", "Close", "Adj Close", "Volume"]] = _np.nan
+        ph = yf.scrapers.history.PriceHistory(None, "TEST", self.tz, session=object())
+        ph._history_metadata = {"hasPrePostMarketData": has_prepost}
+        with mock.patch.object(yf.scrapers.history.PriceHistory, "history", fake_history):
+            repaired = ph._fix_zeroes(df_bad, "1d", self.tz, prepost=False)
+        return repaired, requested
+
+    def test_repair_zeroes_daily_ignores_prepost(self):
+        # Ticker has pre/post-market trading. Yahoo's daily prices only cover
+        # regular hours, so reconstruction must not use pre/post prices or volume.
+        days = self._days()
+        df_1d = _pd.DataFrame([self._bar(100 + i, 103 + i, 99 + i, 102 + i, 7000) for i in range(5)], index=days)
+        bars_1h = []
+        for i, d in enumerate(days):
+            o, hi, lo, c = 100 + i, 103 + i, 99 + i, 102 + i
+            for hr in range(4, 9):  # pre-market
+                bars_1h.append((d + _pd.Timedelta(hours=hr), self._bar(o - 8, o - 5, o - 9, o - 6, 500 if hr == 8 else 0), False))
+            bars_1h.append((d + _pd.Timedelta(hours=9, minutes=30), self._bar(o, hi, o - 0.5, o + 1, 1000), True))
+            for hr in range(10, 15):
+                bars_1h.append((d + _pd.Timedelta(hours=hr, minutes=30), self._bar(o + 1, o + 2, lo, o + 1, 1000), True))
+            bars_1h.append((d + _pd.Timedelta(hours=15, minutes=30), self._bar(o + 1, c + 0.5, o + 0.5, c, 1000), True))
+            for hr in range(16, 20):  # post-market
+                bars_1h.append((d + _pd.Timedelta(hours=hr), self._bar(c + 6, c + 9, c + 5, c + 8, 800 if hr == 16 else 0), False))
+
+        repaired_df, requested = self._repair(df_1d, bars_1h, True, days[2])
+
+        self.assertEqual(requested, [('1h', False)])
+        for c in ["Open", "High", "Low", "Close", "Adj Close", "Volume"]:
+            try:
+                self.assertTrue(_np.isclose(repaired_df[c], df_1d[c], rtol=1e-9).all())
+            except AssertionError:
+                print(f"COLUMN={c}")
+                print(repaired_df[c].to_frame('repaired').join(df_1d[c].to_frame('correct')))
+                raise
+        self.assertTrue(repaired_df.loc[days[2], "Repaired?"])
+
+    def test_repair_zeroes_daily_keeps_early_close(self):
+        # Ticker has no pre/post-market trading. On an early close, Yahoo puts
+        # end of session in a bar after the close, so reconstruction needs it.
+        days = self._days()
+        df_1d = _pd.DataFrame([self._bar(100 + i, 103 + i, 99 + i, 102 + i, 4000) for i in range(5)], index=days)
+        bars_1h = []
+        for i, d in enumerate(days):
+            o, hi, lo, c = 100 + i, 103 + i, 99 + i, 102 + i
+            bars_1h.append((d + _pd.Timedelta(hours=9, minutes=30), self._bar(o, o + 1, o - 0.5, o + 1, 1000), True))
+            bars_1h.append((d + _pd.Timedelta(hours=10, minutes=30), self._bar(o + 1, o + 2, lo, o + 1, 1000), True))
+            bars_1h.append((d + _pd.Timedelta(hours=11, minutes=30), self._bar(o + 1, o + 2, o + 0.5, o + 1.5, 1000), True))
+            bars_1h.append((d + _pd.Timedelta(hours=13), self._bar(o + 1.5, hi, o + 1, c, 1000), False))
+
+        repaired_df, requested = self._repair(df_1d, bars_1h, False, days[2])
+
+        self.assertEqual(requested, [('1h', True)])
+        for c in ["Open", "High", "Low", "Close", "Adj Close", "Volume"]:
+            try:
+                self.assertTrue(_np.isclose(repaired_df[c], df_1d[c], rtol=1e-9).all())
+            except AssertionError:
+                print(f"COLUMN={c}")
+                print(repaired_df[c].to_frame('repaired').join(df_1d[c].to_frame('correct')))
+                raise
+        self.assertTrue(repaired_df.loc[days[2], "Repaired?"])
+
+
+class TestRepairFailedFetch(unittest.TestCase):
+    # Offline: if the 1h fetch made by a repair fails, the prices are still
+    # returned, so the ticker must not be recorded as failed.
+    tz = "America/New_York"
+
+    def _make_price_history(self, close, volume, fail=("1h",)):
+        # Recent weekdays, because 1h data is only fetched for the last 2 years.
+        days = _pd.bdate_range(end=_pd.Timestamp.now(self.tz).normalize() - _pd.Timedelta(days=7), periods=len(close))
+        chart_1d = {"chart": {"error": None, "result": [{
+            "meta": {"currency": "USD", "instrumentType": "EQUITY",
+                     "exchangeTimezoneName": self.tz, "priceHint": 2,
+                     "validRanges": ["1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ytd", "max"]},
+            "timestamp": [int(d.replace(hour=9, minute=30).timestamp()) for d in days],
+            "indicators": {
+                "quote": [{"open": [c * 0.998 for c in close], "high": [c * 1.01 for c in close],
+                           "low": [c * 0.99 for c in close], "close": close, "volume": volume}],
+                "adjclose": [{"adjclose": close}]}}]}}
+        chart_error = {"chart": {"result": None, "error": {"code": "Bad Request", "description": "simulated failure"}}}
+        requests = []
+
+        class FakeData:
+            def get(self, url, params=None, timeout=None):
+                requests.append(params["interval"])
+                chart = chart_error if params["interval"] in fail else chart_1d
+                return mock.Mock(text="", json=lambda: chart)
+            cache_get = get
+
+        return PriceHistory(FakeData(), "TEST", self.tz, session=object()), requests
+
+    def test_reconstruct(self):
+        # Price moved but Volume=0, so _reconstruct_intervals_batch() fetches 1h
+        close = [100.0 + 0.5 * i for i in range(40)]
+        volume = [1_000_000] * 40
+        volume[-5] = 0
+        ph, requests = self._make_price_history(close, volume)
+        df = ph.history(period="3mo", interval="1d", repair=True)
+        self.assertEqual(requests, ["1d", "1h"])
+        self.assertEqual(len(df), 40)
+        self.assertIsNone(ph._last_error)
+
+    def test_level_shift(self):
+        # 15x drop without a split, so _fix_unexplained_level_shifts() fetches 1h
+        close = [100.0 + 0.5 * i for i in range(40)]
+        close = [c * 15 for c in close[:20]] + close[20:]
+        ph, requests = self._make_price_history(close, [1_000_000] * 40)
+        df = ph.history(period="3mo", interval="1d", repair=True)
+        self.assertEqual(requests, ["1d", "1h"])
+        self.assertEqual(len(df), 40)
+        self.assertIsNone(ph._last_error)
+
+    def test_failed_main_fetch_is_recorded(self):
+        ph, _ = self._make_price_history([100.0] * 40, [1_000_000] * 40, fail=("1d",))
+        df = ph.history(period="3mo", interval="1d", repair=True)
+        self.assertTrue(df.empty)
+        self.assertIn("simulated failure", ph._last_error)
 
 
 if __name__ == '__main__':

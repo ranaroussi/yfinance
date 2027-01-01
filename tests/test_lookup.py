@@ -2,12 +2,15 @@ import json
 import unittest
 from unittest import mock
 
+import pytest
+
 import pandas as pd
 
 from tests.context import yfinance as yf, session_gbl
 from yfinance.exceptions import YFDataException
 
 
+@pytest.mark.network
 class TestLookup(unittest.TestCase):
     def setUp(self):
         self.query = "A"  # Generic query to make sure all lookup types are returned
@@ -122,6 +125,21 @@ class TestLookupCache(unittest.TestCase):
         hide_exceptions = mock.patch.dict(yf.config.debug.data, {"hide_exceptions": True})
         hide_exceptions.start()
         self.addCleanup(hide_exceptions.stop)
+
+    def test_cached_results_are_specific_to_the_query(self):
+        other = mock.Mock(text="{}")
+        other.json.return_value = {
+            "finance": {"result": [{"documents": [{"symbol": "MSFT"}]}]}
+        }
+        self.lookup._data.get.side_effect = [self.good_response, other]
+
+        self.assertEqual(self.lookup.stock.index.tolist(), ["AAPL"])
+        self.lookup.query = "MSFT"
+        self.assertEqual(self.lookup.stock.index.tolist(), ["MSFT"])
+        self.assertEqual(self.lookup._data.get.call_args.kwargs["params"]["query"], "MSFT")
+        self.lookup.query = "AAPL"
+        self.assertEqual(self.lookup.stock.index.tolist(), ["AAPL"])
+        self.assertEqual(self.lookup._data.get.call_count, 2)
 
     def test_lookup_recovers_after_invalid_json(self):
         self.lookup._data.get.side_effect = [self.bad_response, self.good_response]

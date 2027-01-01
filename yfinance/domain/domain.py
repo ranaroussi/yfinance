@@ -2,17 +2,19 @@ from abc import ABC, abstractmethod
 import pandas as _pd
 from typing import Dict, List, Optional
 
+from ..config import YfConfig
 from ..const import _QUERY1_URL_
 from ..data import YfData
 from ..ticker import Ticker
+from ..utils import get_yf_logger
 
 _QUERY_URL_ = f'{_QUERY1_URL_}/v1/finance'
 
 class Domain(ABC):
-    """
-    Abstract base class representing a domain entity in financial data, with key attributes 
-    and methods for fetching and parsing data. Derived classes must implement the `_fetch_and_parse()` method.
-    """
+    """Fetch shared sector and industry data and delegate parsing of domain-specific fields."""
+
+    _domain: str
+    _query_url: str
 
     def __init__(self, key: str, session=None, region: str = "US"):
         """
@@ -180,20 +182,26 @@ class Domain(ABC):
         
         return _pd.DataFrame(top_companies_values, columns=top_companies_column).set_index('symbol')
 
-    @abstractmethod
-    def _fetch_and_parse(self) -> None:
-        """
-        Abstract method for fetching and parsing domain-specific data. 
-        Must be implemented by derived classes.
-        """
-        raise NotImplementedError("_fetch_and_parse() needs to be implemented by children classes")
-
     def _ensure_fetched(self, attribute) -> None:
-        """
-        Ensures that the given attribute is fetched by calling `_fetch_and_parse()` if the attribute is None.
+        if attribute is not None:
+            return
 
-        Args:
-            attribute: The attribute to check and potentially fetch.
-        """
-        if attribute is None:
-            self._fetch_and_parse()
+        result = None
+        try:
+            result = self._fetch(self._query_url)
+            data = result['data']
+            self._parse_and_assign_common(data)
+            self._parse_domain(data)
+        except Exception as e:
+            if not YfConfig.debug.hide_exceptions:
+                raise
+            logger = get_yf_logger()
+            logger.error(f"Failed to get {self._domain} data for '{self._key}' reason: {e}")
+            logger.debug("Got response: ")
+            logger.debug("-------------")
+            logger.debug(f" {result}")
+            logger.debug("-------------")
+
+    @abstractmethod
+    def _parse_domain(self, data: Dict) -> None:
+        """Populate fields specific to this domain."""

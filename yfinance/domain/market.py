@@ -1,11 +1,9 @@
 import datetime as dt
-import json as _json
 from enum import Enum
 
 from ..config import YfConfig
 from ..const import _QUERY1_URL_
-from ..data import utils, YfData
-from ..exceptions import YFDataException
+from ..data import utils, YfData, _decode_json
 
 
 class MarketRegion(str, Enum):
@@ -45,22 +43,15 @@ class Market:
         self._summary = None
 
     def _fetch_json(self, url, params):
-        data = self._data.cache_get(url=url, params=params, timeout=self.timeout)
-        if data is None or "Will be right back" in data.text:
-            raise YFDataException("*** YAHOO! FINANCE IS CURRENTLY DOWN! ***")
-        try:
-            return data.json()
-        except _json.JSONDecodeError:
-            if not YfConfig.debug.hide_exceptions:
-                raise
-            self._logger.error(f"{self.market}: Failed to retrieve market data and received faulty data.")
-            return {}
+        response = self._data.cache_get(url=url, params=params, timeout=self.timeout)
+        return _decode_json(response, self._logger, self.market,
+                            "Failed to retrieve market data and received faulty data.")
         
     def _parse_data(self):
         # Fetch both to ensure they are at the same time
-        if (self._status is not None) and (self._summary is not None):
+        if self._summary is not None:
             return
-        
+
         self._logger.debug(f"{self.market}: Parsing market data")
 
         # Summary
@@ -82,61 +73,65 @@ class Market:
             "market": self.market
         }
 
-        self._summary = self._fetch_json(summary_url, summary_params)
-        self._status = self._fetch_json(status_url, status_params)
+        raw_summary = self._fetch_json(summary_url, summary_params)
+        raw_status = self._fetch_json(status_url, status_params)
 
         try:
-            self._summary = self._summary['marketSummaryResponse']['result']
-            self._summary = {x['exchange']:x for x in self._summary}
+            summary = raw_summary['marketSummaryResponse']['result']
+            summary = {x['exchange']: x for x in summary}
         except Exception as e:
             if not YfConfig.debug.hide_exceptions:
                 raise
             self._logger.error(f"{self.market}: Failed to parse market summary")
             self._logger.debug(f"{type(e)}: {e}")
-
+            summary = {}
 
         try:
             # Unpack
-            self._status = self._status['finance']['marketTimes'][0]['marketTime'][0]
-            self._status['timezone'] = self._status['timezone'][0]
-            del self._status['time']  # redundant
+            status = raw_status['finance']['marketTimes'][0]['marketTime'][0]
+            status['timezone'] = status['timezone'][0]
+            del status['time']  # redundant
             # Yahoo's markettime endpoint silently ignores the `market` param
             # and always returns U.S. data. Detect the mismatch so callers
             # aren't misled into believing they got regional status data.
-            if self.market != "US" and self._status.get("id") == "us":
+            if self.market != "US" and status.get("id") == "us":
                 self._logger.warning(
                     f"{self.market}: Yahoo markettime endpoint does not support "
                     f"market={self.market!r}; status data unavailable."
                 )
-                self._status = None
+                status = None
         except Exception as e:
             if not YfConfig.debug.hide_exceptions:
                 raise
             self._logger.error(f"{self.market}: Failed to parse market status")
             self._logger.debug(f"{type(e)}: {e}")
-        if self._status is None:
-            return
-        try:
-            # Yahoo returns ISO timestamps with a 'Z' suffix, which
-            # datetime.fromisoformat only accepts on Python 3.11+; on older
-            # versions this whole update throws and open/close stay strings.
-            open_dt = dt.datetime.fromisoformat(self._status["open"].replace("Z", "+00:00"))
-            close_dt = dt.datetime.fromisoformat(self._status["close"].replace("Z", "+00:00"))
-            # gmtoffset is seconds ("-18000" = UTC-5), not hours or milliseconds.
-            tz = dt.timezone(
-                dt.timedelta(seconds=int(self._status["timezone"]["gmtoffset"])),
-                self._status["timezone"]["short"]
-            )
-            self._status.update({
-                "open": open_dt,
-                "close": close_dt,
-                "tz": tz
-            })
-        except Exception as e:
-            if not YfConfig.debug.hide_exceptions:
-                raise
-            self._logger.error(f"{self.market}: Failed to update market status")
-            self._logger.debug(f"{type(e)}: {e}")
+            status = None
+
+        if status is not None:
+            try:
+                # Yahoo returns ISO timestamps with a 'Z' suffix, which
+                # datetime.fromisoformat only accepts on Python 3.11+; on older
+                # versions this whole update throws and open/close stay strings.
+                open_dt = dt.datetime.fromisoformat(status["open"].replace("Z", "+00:00"))
+                close_dt = dt.datetime.fromisoformat(status["close"].replace("Z", "+00:00"))
+                # gmtoffset is seconds ("-18000" = UTC-5), not hours or milliseconds.
+                tz = dt.timezone(
+                    dt.timedelta(seconds=int(status["timezone"]["gmtoffset"])),
+                    status["timezone"]["short"]
+                )
+                status.update({
+                    "open": open_dt,
+                    "close": close_dt,
+                    "tz": tz
+                })
+            except Exception as e:
+                if not YfConfig.debug.hide_exceptions:
+                    raise
+                self._logger.error(f"{self.market}: Failed to update market status")
+                self._logger.debug(f"{type(e)}: {e}")
+
+        self._summary = summary
+        self._status = status
 
 
 

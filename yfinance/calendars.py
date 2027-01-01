@@ -7,6 +7,7 @@ from requests import Session, Response, exceptions
 import pandas as pd
 from datetime import datetime, date, timedelta
 
+from ._http import HTTPError
 from .const import _QUERY1_URL_
 from .utils import log_indent_decorator, get_yf_logger, _parse_user_dt
 from .screener import screen
@@ -303,7 +304,7 @@ class Calendars:
         Used for earnings calendar optional filter.
 
         :param force: if True, will re-query even if operands already exist
-        :return: list of operands for active traded stocks
+        :return: list of operands for active traded stocks, empty if the fetch fails
         """
         if not self._most_active_qy.is_empty and self._most_active_market_cap == _market_cap and not force:
             return self._most_active_qy
@@ -312,9 +313,10 @@ class Calendars:
 
         try:
             json_raw: dict = screen(query="MOST_ACTIVES", count=200)
-        except exceptions.HTTPError:
+        except (HTTPError, exceptions.HTTPError):
             self._logger.error("Failed to retrieve most active stocks.")
-            return self._most_active_qy
+            # The cached operands may be for another market cap
+            return CalendarQuery("or", [])
 
         raw = json_raw.get("quotes", [{}])
 
@@ -417,7 +419,9 @@ class Calendars:
             query.append(CalendarQuery("gte", ["intradaymarketcap", market_cap]))
         if filter_most_active and not offset:
             # YF does not like filter most active while offsetting
-            query.append(self._get_most_active_operands(market_cap, force=force))
+            most_active_qy = self._get_most_active_operands(market_cap, force=force)
+            if not most_active_qy.is_empty:
+                query.append(most_active_qy)
 
         return self._get_data(
             calendar_type="sp_earnings",

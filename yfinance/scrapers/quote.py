@@ -644,10 +644,10 @@ class Quote:
         return self._corporate_actions
 
     @property
-    def sec_filings(self) -> dict:
+    def sec_filings(self) -> list:
         if self._sec_filings is None:
             f = self._fetch_sec_filings()
-            self._sec_filings = {} if f is None else f
+            self._sec_filings = [] if f is None else f
         return self._sec_filings
 
     @property

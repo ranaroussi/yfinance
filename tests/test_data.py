@@ -4,6 +4,7 @@ from functools import lru_cache
 from unittest.mock import MagicMock, patch
 
 from yfinance._http import new_session
+from yfinance.config import YfConfig
 from yfinance.data import SingletonMeta, YfData, _normalize_proxy, lru_cache_freezeargs
 from yfinance.exceptions import YFDataException
 from yfinance.utils import frozendict
@@ -173,6 +174,44 @@ class TestPostHeaders(unittest.TestCase):
                          {"Content-Type": "application/json", "x-test": "1"})
 
 
+class TestEmptyResponseRetry(unittest.TestCase):
+    """An empty 200 body (Yahoo throttling) is retried within network.retries."""
+
+    def setUp(self):
+        SingletonMeta._instances.pop(YfData, None)
+        self.addCleanup(SingletonMeta._instances.pop, YfData, None)
+        self.data = YfData()
+        self._retries = YfConfig.network.retries
+        YfConfig.network.retries = 2
+        self.addCleanup(setattr, YfConfig.network, "retries", self._retries)
+        self.session_get = MagicMock()
+        for patcher in (patch.object(self.data._session, "get", self.session_get),
+                        patch.object(YfData, "_get_cookie_and_crumb", return_value=(None, "basic")),
+                        patch("yfinance.data._time.sleep")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_empty_body_retried_until_content(self):
+        empty, full = MagicMock(status_code=200, content=b""), MagicMock(status_code=200, content=b"{}")
+        self.session_get.side_effect = [empty, full]
+        self.assertIs(self.data.get("https://example.com/"), full)
+        self.assertEqual(self.session_get.call_count, 2)
+
+    def test_empty_body_retried_after_cookie_strategy_switch(self):
+        forbidden = MagicMock(status_code=403)
+        empty, full = MagicMock(status_code=200, content=b""), MagicMock(status_code=200, content=b"{}")
+        self.session_get.side_effect = [forbidden, empty, full]
+        self.assertIs(self.data.get("https://example.com/"), full)
+        self.assertEqual(self.data._cookie_strategy, "csrf")
+        self.assertEqual(self.session_get.call_count, 3)
+
+    def test_empty_body_returned_when_retries_exhausted(self):
+        empty = MagicMock(status_code=200, content=b"")
+        self.session_get.return_value = empty
+        self.assertIs(self.data.get("https://example.com/"), empty)
+        self.assertEqual(self.session_get.call_count, 3)
+
+
 class TestSetSessionCacheDetection(unittest.TestCase):
     """A session is caching only when a cache is active, not when `.cache` merely exists.
 
@@ -261,6 +300,34 @@ class TestCookieStrategyLockHandling(unittest.TestCase):
 
         self.assertEqual(lock_held_during_clear, [True])
         self.assertFalse(self.data._cookie_lock.locked())
+
+
+class TestCacheGet(unittest.TestCase):
+    def setUp(self):
+        SingletonMeta._instances.pop(YfData, None)
+        self.data = YfData()
+
+    def tearDown(self):
+        SingletonMeta._instances.pop(YfData, None)
+
+    def test_transient_failure_is_not_cached(self):
+        ok = MagicMock(status_code=200, text="{}")
+        for status, text in ((401, ""), (403, ""), (408, ""), (429, ""), (500, ""), (503, ""), (200, "Will be right back..."), (200, "")):
+            failure = MagicMock(status_code=status, text=text, content=text.encode())
+            with self.subTest(status=status, text=text), patch.object(self.data, "get", side_effect=[failure, ok]) as get:
+                url = f"https://example.com/{status}/{text}"
+                self.assertIs(self.data.cache_get(url), failure)
+                self.assertIs(self.data.cache_get(url), ok)  # the retry reaches Yahoo
+                self.assertIs(self.data.cache_get(url), ok)  # from cache
+                self.assertEqual(get.call_count, 2)
+
+    def test_unknown_symbol_is_cached(self):
+        # Asking again would cost requests and return the same 404
+        not_found = MagicMock(status_code=404, text="{}")
+        with patch.object(self.data, "get", return_value=not_found) as get:
+            for _ in range(2):
+                self.assertIs(self.data.cache_get("https://example.com/404"), not_found)
+        get.assert_called_once()
 
 
 if __name__ == "__main__":

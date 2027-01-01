@@ -19,13 +19,11 @@
 # limitations under the License.
 #
 
-import json as _json
 import pandas as pd
 
 from . import utils
-from .config import YfConfig
-from .const import _QUERY1_URL_
-from .data import YfData
+from .const import _QUERY1_URL_, _SENTINEL_
+from .data import YfData, _decode_json
 from .exceptions import YFDataException
 
 LOOKUP_TYPES = ["all", "equity", "mutualfund", "etf", "index", "future", "currency", "cryptocurrency"]
@@ -56,7 +54,7 @@ class Lookup:
         self._cache = {}
 
     def _fetch_lookup(self, lookup_type="all", count=25) -> dict:
-        cache_key = (lookup_type, count)
+        cache_key = (self.query, lookup_type, count)
         if cache_key in self._cache:
             return self._cache[cache_key]
 
@@ -74,15 +72,11 @@ class Lookup:
 
         self._logger.debug(f'GET Lookup for ticker ({self.query}) with parameters: {str(dict(params))}')
 
-        data = self._data.get(url=url, params=params, timeout=self.timeout)
-        if data is None or "Will be right back" in data.text:
-            raise YFDataException("*** YAHOO! FINANCE IS CURRENTLY DOWN! ***")
-        try:
-            data = data.json()
-        except _json.JSONDecodeError:
-            if not YfConfig.debug.hide_exceptions:
-                raise
-            self._logger.error(f"{self.query}: 'lookup' fetch received faulty data")
+        response = self._data.get(url=url, params=params, timeout=self.timeout)
+        data = _decode_json(response, self._logger, self.query, "'lookup' fetch received faulty data",
+                            fallback=_SENTINEL_)
+        if data is _SENTINEL_:
+            # Retry a failed decode, but cache a valid empty result.
             return {}
 
         # Error returned

@@ -1,5 +1,6 @@
 import functools
 from functools import lru_cache
+import json
 import socket
 import time as _time
 
@@ -16,6 +17,18 @@ import threading
 from .exceptions import YFException, YFDataException, YFRateLimitError
 
 
+def _decode_json(response, logger, label, error_message, *, fallback=None):
+    if response is None or "Will be right back" in response.text:
+        raise YFDataException("*** YAHOO! FINANCE IS CURRENTLY DOWN! ***")
+    try:
+        return response.json()
+    except json.JSONDecodeError:
+        if not YfConfig.debug.hide_exceptions:
+            raise
+        logger.error(f"{label}: {error_message}")
+        return {} if fallback is None else fallback
+
+
 def _is_transient_error(exception):
     """Check if error is transient (network/timeout) and should be retried."""
     if isinstance(exception, (TimeoutError, socket.error, OSError)):
@@ -26,6 +39,41 @@ def _is_transient_error(exception):
         'ReadTimeout', 'ChunkedEncodingError', 'RemoteDisconnected',
     }
     return error_type_name in transient_error_types
+
+
+def _is_transient_failure(response):
+    """Check if the same request may succeed later. Not a 404: that is Yahoo's answer for an unknown symbol."""
+    return (response.status_code in (401, 403, 408, 429)
+            or response.status_code >= 500
+            or _is_empty_response(response)
+            or "Will be right back" in response.text)
+
+
+class _UncachedResponse(Exception):
+    """Carries a response through lru_cache, which doesn't store a call that raised."""
+
+    def __init__(self, response):
+        super().__init__()
+        self.response = response
+
+
+def _is_empty_response(response):
+    """Empty 200 body (Yahoo throttling); retryable."""
+    return response.status_code == 200 and not response.content
+
+
+def _request_with_retries(request_method, request_args):
+    for attempt in range(YfConfig.network.retries):
+        try:
+            response = request_method(**request_args)
+            if not _is_empty_response(response):
+                return response
+        except Exception as e:
+            if not _is_transient_error(e):
+                raise
+        _time.sleep(2 ** attempt)
+    return request_method(**request_args)
+
 
 cache_maxsize = 64
 
@@ -52,7 +100,10 @@ def lru_cache_freezeargs(func):
         kwargs = {k: frozendict(v) if isinstance(v, dict) else v for k, v in kwargs.items()}
         args = tuple([tuple(arg) if isinstance(arg, list) else arg for arg in args])
         kwargs = {k: tuple(v) if isinstance(v, list) else v for k, v in kwargs.items()}
-        return func(*args, **kwargs)
+        try:
+            return func(*args, **kwargs)
+        except _UncachedResponse as e:
+            return e.response
 
     # copy over the lru_cache extra methods to this wrapper to be able to access them
     # after this decorator has been applied
@@ -474,15 +525,7 @@ class YfData(metaclass=SingletonMeta):
         if headers:
             request_args['headers'] = {**request_args.get('headers', {}), **headers}
 
-        for attempt in range(YfConfig.network.retries + 1):
-            try:
-                response = request_method(**request_args)
-                break
-            except Exception as e:
-                if _is_transient_error(e) and attempt < YfConfig.network.retries:
-                    _time.sleep(2 ** attempt)
-                else:
-                    raise
+        response = _request_with_retries(request_method, request_args)
         utils.get_yf_logger().debug(f'response code={response.status_code}')
         if response.status_code >= 400:
             # Retry with other cookie strategy
@@ -502,7 +545,7 @@ class YfData(metaclass=SingletonMeta):
                 del request_args['params']['crumb']
             if crumb is not None:
                 request_args['params']['crumb'] = crumb
-            response = request_method(**request_args)
+            response = _request_with_retries(request_method, request_args)
             utils.get_yf_logger().debug(f'response code={response.status_code}')
 
             # Raise exception if rate limited
@@ -514,7 +557,11 @@ class YfData(metaclass=SingletonMeta):
     @lru_cache_freezeargs
     @lru_cache(maxsize=cache_maxsize)
     def cache_get(self, url, params=None, timeout=_DEFAULT_TIMEOUT):
-        return self.get(url, params, timeout)
+        response = self.get(url, params, timeout)
+        if _is_transient_failure(response):
+            # If cached, retries would get this again instead of asking Yahoo
+            raise _UncachedResponse(response)
+        return response
 
     def get_raw_json(self, url, params=None, timeout=_DEFAULT_TIMEOUT):
         utils.get_yf_logger().debug(f'get_raw_json(): {url}')

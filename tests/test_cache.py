@@ -10,10 +10,14 @@ Specific test class:
 """
 from tests.context import yfinance as yf
 
+import gc
+import threading
 import unittest
+from unittest import mock
 import tempfile
 import os
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 
 
 class TestCache(unittest.TestCase):
@@ -26,9 +30,9 @@ class TestCache(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         yf.cache._TzDBManager.close_db()
-        yf.cache._TzCacheManager._tz_cache = None
-        yf.cache._CookieCacheManager._Cookie_cache = None
-        yf.cache._ISINCacheManager._isin_cache = None
+        yf.cache._TzCacheManager._cache = None
+        yf.cache._CookieCacheManager._cache = None
+        yf.cache._ISINCacheManager._cache = None
         cls.tempCacheDir.cleanup()
         yf.set_tz_cache_location(cls.original_cache_dir)
 
@@ -61,13 +65,13 @@ class TestCookieCache(unittest.TestCase):
         cls.original_cache_dir = yf.cache._CookieDBManager.get_location()
         cls.tempCacheDir = tempfile.TemporaryDirectory()
         yf.cache._CookieDBManager.close_db()
-        yf.cache._CookieCacheManager._Cookie_cache = None
+        yf.cache._CookieCacheManager._cache = None
         yf.cache._CookieDBManager.set_location(cls.tempCacheDir.name)
 
     @classmethod
     def tearDownClass(cls):
         yf.cache._CookieDBManager.close_db()
-        yf.cache._CookieCacheManager._Cookie_cache = None
+        yf.cache._CookieCacheManager._cache = None
         cls.tempCacheDir.cleanup()
         yf.cache._CookieDBManager.set_location(cls.original_cache_dir)
 
@@ -220,9 +224,9 @@ class TestCacheStoreExistingKey(unittest.TestCase):
     def _reset():
         yf.cache._TzDBManager.close_db()
         yf.cache._ISINDBManager.close_db()
-        yf.cache._TzCacheManager._tz_cache = None
-        yf.cache._CookieCacheManager._Cookie_cache = None
-        yf.cache._ISINCacheManager._isin_cache = None
+        yf.cache._TzCacheManager._cache = None
+        yf.cache._CookieCacheManager._cache = None
+        yf.cache._ISINCacheManager._cache = None
 
     def test_tz(self):
         cache = yf.cache.get_tz_cache()
@@ -261,6 +265,163 @@ class TestCacheStoreExistingKey(unittest.TestCase):
         cache.store('US0231351067', 'AMZN.MX')
         self.assertGreater(row.get(row.key == 'US0231351067').created_at,
                            datetime.datetime.now() - datetime.timedelta(minutes=1))
+
+
+class TestCacheThreadConnections(unittest.TestCase):
+    """Threaded downloads call the caches from many short-lived threads. Those
+    calls must not leave database files open after close_db(): on Windows an
+    open handle makes the file impossible to remove, elsewhere it shows up in
+    /proc/self/fd and eventually exhausts the open-file limit."""
+
+    _managers = (
+        (yf.cache._TzDBManager, yf.cache._TzCacheManager),
+        (yf.cache._CookieDBManager, yf.cache._CookieCacheManager),
+        (yf.cache._ISINDBManager, yf.cache._ISINCacheManager),
+    )
+
+    def setUp(self):
+        self.original_cache_dir = yf.cache._TzDBManager.get_location()
+        self.cache_dir = tempfile.mkdtemp()
+        self._reset()
+        yf.cache.set_cache_location(self.cache_dir)
+
+    def tearDown(self):
+        self._reset()
+        shutil.rmtree(self.cache_dir, ignore_errors=True)
+        yf.cache.set_cache_location(self.original_cache_dir)
+
+    @classmethod
+    def _reset(cls):
+        for db_manager, cache_manager in cls._managers:
+            db_manager.close_db()
+            cache_manager._cache = None
+
+    @staticmethod
+    def _use_caches():
+        yf.cache.get_tz_cache().store('AMZN', 'America/New_York')
+        yf.cache.get_tz_cache().lookup('AMZN')
+        yf.cache.get_isin_cache().lookup('US0231351067')
+        yf.cache.get_cookie_cache().lookup('basic')
+
+    @staticmethod
+    def _open_files():
+        return len(os.listdir('/proc/self/fd')) if os.path.isdir('/proc/self/fd') else 0
+
+    def test_threads_leave_no_files_open(self):
+        errors = []
+
+        def use_caches():
+            try:
+                self._use_caches()
+            except Exception as e:
+                errors.append(e)
+
+        self._use_caches()
+        gc.disable()  # a leaked connection is only released by garbage collection
+        try:
+            before = self._open_files()
+            for _ in range(50):
+                thread = threading.Thread(target=use_caches)
+                thread.start()
+                thread.join()
+            self.assertEqual(errors, [])
+            self.assertLess(self._open_files() - before, 10)
+            self._reset()
+            for name in os.listdir(self.cache_dir):
+                os.remove(os.path.join(self.cache_dir, name))
+        finally:
+            gc.enable()
+
+    def test_concurrent_threads(self):
+        def work(i):
+            key = f'TKR{i}'
+            cache = yf.cache.get_tz_cache()
+            for tz in ('America/New_York', 'Europe/London'):
+                cache.store(key, tz)
+            return cache.lookup(key)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(work, range(200)))
+        self.assertEqual(results, ['Europe/London'] * 200)
+
+
+@unittest.skipUnless(os.name == 'posix', "folder modes are a POSIX thing")
+class TestCacheFolderMode(unittest.TestCase):
+    """The cache folder holds Yahoo's session cookie and every ticker and ISIN
+    looked up, so the default folder is readable by its owner only, whatever
+    the umask and whether it is new or was there already."""
+
+    MANAGERS = ('_TzDBManager', '_CookieDBManager', '_ISINDBManager')
+
+    def setUp(self):
+        self.parent = tempfile.mkdtemp()
+        self.originals = {m: getattr(yf.cache, m)._cache_dir for m in self.MANAGERS}
+        self.umask = os.umask(0o022)
+
+    def tearDown(self):
+        os.umask(self.umask)
+        for m, location in self.originals.items():
+            getattr(yf.cache, m).set_location(location)
+        shutil.rmtree(self.parent, ignore_errors=True)
+
+    def test_created_folder_is_private(self):
+        for m in self.MANAGERS:
+            with self.subTest(manager=m):
+                manager = getattr(yf.cache, m)
+                folder = os.path.join(self.parent, m, 'py-yfinance')
+                manager.set_location(folder)
+                manager.get_database()
+                manager.close_db()
+                self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+
+    def test_existing_default_folder_is_made_private(self):
+        for m in self.MANAGERS:
+            with self.subTest(manager=m):
+                manager = getattr(yf.cache, m)
+                folder = os.path.join(self.parent, m, 'default')
+                os.makedirs(folder)
+                os.chmod(folder, 0o755)
+                with mock.patch.object(yf.cache, '_DEFAULT_CACHE_DIR', folder):
+                    manager.set_location(folder)
+                    manager.get_database()
+                    manager.close_db()
+                self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+
+    def test_symlinked_default_folder_keeps_the_mode_of_its_target(self):
+        shared = os.path.join(self.parent, 'shared')
+        os.mkdir(shared)
+        os.chmod(shared, 0o750)
+        link = os.path.join(self.parent, 'default')
+        os.symlink(shared, link)
+        for location in (link, link + os.sep):
+            with self.subTest(location=location):
+                with mock.patch.object(yf.cache, '_DEFAULT_CACHE_DIR', link):
+                    yf.cache._TzDBManager.set_location(location)
+                    yf.cache._TzDBManager.get_database()
+                    yf.cache._TzDBManager.close_db()
+                self.assertEqual(os.stat(shared).st_mode & 0o777, 0o750)
+
+    def test_default_folder_of_another_user_keeps_its_mode(self):
+        # Root may change any folder, so a failing chmod is no ownership check.
+        folder = os.path.join(self.parent, 'default')
+        os.mkdir(folder)
+        os.chmod(folder, 0o750)
+        other = os.stat(folder).st_uid + 1
+        with mock.patch.object(yf.cache, '_DEFAULT_CACHE_DIR', folder), \
+                mock.patch.object(os, 'geteuid', return_value=other):
+            yf.cache._TzDBManager.set_location(folder)
+            yf.cache._TzDBManager.get_database()
+            yf.cache._TzDBManager.close_db()
+        self.assertEqual(os.stat(folder).st_mode & 0o777, 0o750)
+
+    def test_existing_custom_folder_keeps_its_mode(self):
+        folder = os.path.join(self.parent, 'shared')
+        os.mkdir(folder)
+        os.chmod(folder, 0o750)
+        yf.cache._TzDBManager.set_location(folder)
+        yf.cache._TzDBManager.get_database()
+        yf.cache._TzDBManager.close_db()
+        self.assertEqual(os.stat(folder).st_mode & 0o777, 0o750)
 
 
 if __name__ == '__main__':
