@@ -731,7 +731,15 @@ def fix_Yahoo_returning_live_separate(quotes, interval, tz_exchange, prepost, re
             # Similar bug in daily data except most data is simply duplicated
             # - exception is volume, *slightly* greater on final row (and matches website)
             if dt1.date() == dt2.date():
-                # Last two rows are on same day. Drop second-to-last row
+                # Don't replace a populated daily bar with a blank update.
+                data_cols = quotes.columns.intersection(
+                    const._PRICE_COLNAMES_ + ["Volume", "Dividends", "Stock Splits", "Capital Gains"])
+                last_two = quotes.iloc[-2:][data_cols]
+                blank = (last_two.isna() | last_two.eq(0)).all(axis=1)
+                if blank.iloc[-1] and not blank.iloc[0]:
+                    return quotes.iloc[:-1], None
+
+                # Otherwise keep the newer row.
                 dropped_row = quotes.iloc[-2]
                 quotes = _pd.concat([quotes.iloc[:-2], quotes.iloc[-1:]])
         else:
