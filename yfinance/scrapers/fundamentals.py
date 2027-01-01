@@ -210,6 +210,8 @@ class Financials:
 
         df.index = df.index.str.replace("^" + timescale, "", regex=True)
 
+        legacy_dates = df.columns
+
         # Fill rows Yahoo left empty under their legacy name from dataIdV2 codes
         missing = {c: k for c, k in code_to_key.items() if k not in df.index}
         if missing:
@@ -225,9 +227,10 @@ class Financials:
         df = df.reindex([k for k in keys if k in df.index])
         df = df[sorted(df.columns, reverse=True)]
 
-        # Trailing 12 months return only the first column.
+        # Trailing 12 months return only the newest column. Dates that only
+        # the dataIdV2 codes have are skipped: other rows are empty there.
         if (timescale == "trailing"):
-            df = df.iloc[:, [0]]
+            df = df[[legacy_dates.max()]] if len(legacy_dates) else df.iloc[:, [0]]
 
         return df
 
