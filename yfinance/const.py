@@ -124,12 +124,15 @@ fundamentals_keys = {
 
 # Yahoo is moving its financial statements to "dataIdV2" codes (what
 # finance.yahoo.com itself now requests) and returns some legacy names above
-# empty: first for some tickers (NSE e.g. INFY.NS), now for all of them.
+# empty (or stops updating them for newer periods): first for some tickers
+# (NSE e.g. INFY.NS), now for all of them.
 # Codes are the same for every ticker. EPS / average-shares codes were checked
 # against the legacy values on US tickers while both were populated;
 # EQ2CG matches reported total revenue, incl. banks (JPM 2023: 158.104B),
 # where it differs from OperatingRevenue. EQNN0 is the row finance.yahoo.com
 # shows as "Common Dividend per Share" (dividends declared per share).
+# EQYZU (TotalAssets) and EQ7Q1 (OperatingCashFlow) match the legacy balance
+# sheet and cash flow series across prior periods.
 fundamentals_v2_fallback_keys = {
     'financials': {
         "TotalRevenue": "EQ2CG",
@@ -138,6 +141,12 @@ fundamentals_v2_fallback_keys = {
         "DilutedAverageShares": "EQAFC",
         "BasicAverageShares": "EQEZO",
         "DividendPerShare": "EQNN0",
+    },
+    'balance-sheet': {
+        "TotalAssets": "EQYZU",
+    },
+    'cash-flow': {
+        "OperatingCashFlow": "EQ7Q1",
     },
 }
 # Legacy timescale prefix -> dataIdV2 period suffix
