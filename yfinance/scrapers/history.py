@@ -247,7 +247,7 @@ class PriceHistory:
         # while exceeding the ~7.5-day CME omission cutoff.
         retry_span = (cls._CME_SHORT_SPAN_SECONDS - 60) if params["interval"] == "1m" else 14 * 86400
         retry_start = retry_end - retry_span
-        if orig_start is not None and params["interval"] != "1m":
+        if orig_start is not None:
             retry_start = min(orig_start, retry_start)
         retry_params = {k: v for k, v in params.items() if k != "range"}
         retry_params["period1"] = retry_start

@@ -813,6 +813,47 @@ class TestPriceHistoryOffline(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual([d.strftime("%Y-%m-%d") for d in df_window.index], ["2026-12-23", "2026-12-24", "2026-12-25"])
 
+    def test_cme_future_1m_exact_8_day_range_preserves_start(self):
+        from yfinance.scrapers.history import PriceHistory
+
+        start_ts = _pd.Timestamp("2026-12-20 10:00", tz="America/New_York")
+        end_ts = start_ts + _pd.Timedelta(days=8)
+        bar_times = [start_ts, start_ts + _pd.Timedelta(minutes=1)]
+        empty_chart = {"chart": {"result": [{
+            "meta": {"currency": "USD", "symbol": "ES=F", "instrumentType": "FUTURE",
+                     "exchangeTimezoneName": "America/New_York", "isCMEFuture": True,
+                     "validRanges": ["1d", "5d", "1mo", "max"]},
+            "indicators": {"quote": [{}]},
+        }], "error": None}}
+        full_chart = {"chart": {"result": [{
+            "meta": {"currency": "USD", "symbol": "ES=F", "instrumentType": "FUTURE",
+                     "exchangeTimezoneName": "America/New_York", "isCMEFuture": True,
+                     "validRanges": ["1d", "5d", "1mo", "max"]},
+            "timestamp": [int(t.timestamp()) for t in bar_times],
+            "indicators": {"quote": [{"open": [6000.0, 6001.0], "high": [6002.0, 6003.0],
+                                      "low": [5999.0, 6000.0], "close": [6001.0, 6002.0],
+                                      "volume": [100, 120]}]},
+        }], "error": None}}
+
+        calls = []
+
+        def fake_get(url, params=None, timeout=None):
+            calls.append(dict(params))
+            resp = mock.MagicMock(text="")
+            resp.json.return_value = empty_chart if len(calls) == 1 else full_chart
+            return resp
+
+        data = mock.MagicMock()
+        data.get.side_effect = fake_get
+        data.cache_get.side_effect = fake_get
+
+        ph = PriceHistory(data, "ES=F", "America/New_York")
+        with mock.patch.dict(yf.config.debug.data, {"hide_exceptions": False}):
+            df = ph.history(start=start_ts, end=end_ts, interval="1m")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1]["period1"], int(start_ts.timestamp()))
+        self.assertEqual(list(df.index), bar_times)
+
     def test_cme_future_empty_after_retry_drops_delisted_message(self):
         from yfinance.exceptions import YFPricesMissingError
         from yfinance.scrapers.history import PriceHistory
