@@ -1962,10 +1962,17 @@ class PriceHistory:
         # Possible to have dividends with no prices
         OHLCA = ['Open', 'High', 'Low', 'Close', 'Adj Close']
         f_nan_prices = df2[OHLCA].isna().any(axis=1)
+        imputed_low = df2.index[df2['Low'].isna()]
+        invalid_adj_close = df2.index[df2['Adj Close'].isna() | df2['Adj Close'].isin([np.inf, -np.inf])]
         if f_nan_prices.any():
-            # Forward-fill NaN prices. Will restore original values at end.
+            # Fill missing OHLC from same-row prices (not previous day's) so
+            # pre-dividend prices don't leak onto ex-dividend days.
+            # Will restore original values at end.
             df2_nan_prices = df2.loc[f_nan_prices, OHLCA].copy()
-            df2.loc[:, OHLCA] = df2.loc[:, OHLCA].ffill()
+            df2['Open'] = df2['Open'].fillna(df2['Close'])
+            df2['Low'] = df2['Low'].fillna(df2[['Open', 'Close']].min(axis=1))
+            df2['High'] = df2['High'].fillna(df2[['Open', 'Close']].max(axis=1))
+            df2['Adj Close'] = df2['Adj Close'].ffill()
         else:
             df2_nan_prices = None
 
@@ -1975,6 +1982,10 @@ class PriceHistory:
             df2_intraday = df2.copy()
             df2 = self._resample(df2, interval, '1d')
             f = df2['Dividends']!=0
+            imputed_low = imputed_low.normalize()
+            invalid_adj_close = invalid_adj_close.normalize()
+        low_is_imputed = df2.index.isin(imputed_low)
+        adj_close_was_invalid = df2.index.isin(invalid_adj_close)
 
         f_div = (df2["Dividends"] != 0.0).to_numpy()
         if not f_div.any():
@@ -2103,6 +2114,18 @@ class PriceHistory:
                 typical_volatility = np.mean(np.abs(diffs))
 
             possibilities = []
+            # Open and Close bound the actual Low from above. With missing Lows,
+            # a small inferred drop alone can't show that the dividend is too big.
+            allow_div_downscale = True
+            incomplete_drop = low_is_imputed[div_idx:div_idx+2].any()
+            if incomplete_drop:
+                allow_div_downscale = False
+                if drop_2Dmax > 0 and not adj_close_was_invalid[div_idx-1:div_idx+1].any():
+                    pre_adj = df2['Adj Close'].iloc[div_idx-1] / df2['Close'].iloc[div_idx-1]
+                    post_adj = df2['Adj Close'].iloc[div_idx] / df2['Close'].iloc[div_idx]
+                    if post_adj > 0:
+                        implied_yield = 1.0 - pre_adj / post_adj
+                        allow_div_downscale = isclose(implied_yield, div_pct/currency_divide, rel_tol=0.1)
             if (drops==0.0).all() and df2['Volume'].iloc[div_idx]==0:
                 # Can't analyse price action so use crude heuristics
                 pct_zero_vol = np.sum(df2['Volume']==0.0)/len(df2)
@@ -2111,7 +2134,7 @@ class PriceHistory:
                     possibilities.append({'state':'div-too-small', 'diff':0.0})
                 # elif div_pct > 1.0:
                 # Update: lower threshold for illiquid stocks, because why paying mega dividends?
-                elif (pct_zero_vol > 0.75 and div_pct > 0.25) or (div_pct > 1.0):
+                elif allow_div_downscale and ((pct_zero_vol > 0.75 and div_pct > 0.25) or (div_pct > 1.0)):
                     # Could be a 100x error
                     possibilities.append({'state':'div-too-big', 'diff':0.0})
             else:
@@ -2134,7 +2157,7 @@ class PriceHistory:
                             possibilities.append({'state':'div-pre-split', 'diff':diff_postSplit})
 
                 # Check for div-too-big
-                if div_pct > too_big_check_threshold:
+                if allow_div_downscale and div_pct > too_big_check_threshold:
                     if drop_2Dmax <= 0.0:
                         possibilities.append({'state':'div-too-big', 'diff':0.0})
                     else:
@@ -2145,7 +2168,7 @@ class PriceHistory:
                                 possibilities.append({'state':'div-too-big', 'diff':diff_fx})
                         else:
                             diff_fxPostSplit = abs((div_postSplit/currency_divide)-drop_2Dmax)
-                            if diff_fx < diff_fxPostSplit:
+                            if incomplete_drop or diff_fx < diff_fxPostSplit:
                                 if (diff_fx * div_too_big_improvement_threshold) <= diff:
                                     possibilities.append({'state':'div-too-big', 'diff':diff_fx})
                             else:
@@ -2181,6 +2204,7 @@ class PriceHistory:
             div_status = {'date': dt, 'idx':div_idx, 'div': div, '%': div_pct}
             div_status['drop'] = drop
             div_status['drop_2Dmax'] = drop_2Dmax
+            div_status['allow_div_downscale'] = allow_div_downscale
             div_status['volume'] = df2['Volume'].iloc[div_idx]
             div_status['vol'] = typical_volatility
 
@@ -2390,8 +2414,6 @@ class PriceHistory:
 
         if not div_status_df[checks].any().any():
             # Perfect
-            if df2_nan_prices is not None:
-                df2.loc[df2_nan_prices.index, OHLCA] = df2_nan_prices
             if df_modified:
                 if intraday:
                     # Carefully apply repairs to original intraday df
@@ -2418,6 +2440,8 @@ class PriceHistory:
                     df2_intraday = df2_intraday.drop('Adj', axis=1)
                     df2 = df2_intraday
 
+                if df2_nan_prices is not None:
+                    df2.loc[df2_nan_prices.index, OHLCA] = df2_nan_prices
                 if not df2_nan.empty:
                     df2 = pd.concat([df2, df2_nan]).sort_index()
                 return df2
@@ -2455,6 +2479,7 @@ class PriceHistory:
             div_true_date = pd.NaT
             if lookahead_idx > lookback_idx:
                 x = df2.iloc[lookback_idx:lookahead_idx+1].copy()
+                x['Low'] = x['Low'].mask(low_is_imputed[lookback_idx:lookahead_idx+1])
                 x['Adj'] = x['Adj Close'] / x['Close']
                 x['Adj Low'] = x['Adj'] * x['Low']
                 deltas = x['Low'].iloc[1:].to_numpy() - x['Close'].iloc[:-1].to_numpy()
@@ -2611,7 +2636,8 @@ class PriceHistory:
                         n_fail = np.sum(f_adj_exceeds_prices)
                         pct_fail = n_fail / n
                         if pct_fail > true_threshold:
-                            f = fc & div_status_df['adj_exceeds_prices'].to_numpy()
+                            f = (fc & div_status_df['adj_exceeds_prices'].to_numpy()
+                                 & div_status_df['allow_div_downscale'].to_numpy())
                             div_status_df.loc[f, c] = True
                         continue
 
@@ -2637,11 +2663,12 @@ class PriceHistory:
                         fals_threshold = 1/2
 
                     if pct_fail >= true_threshold:
-                        div_status_df.loc[fc, c] = True
+                        f = fc & div_status_df['allow_div_downscale'].to_numpy()
+                        div_status_df.loc[f, c] = True
                         if 'div_date_wrong' in div_status_df.columns:
                             # reset this as well
-                            div_status_df.loc[fc, 'div_date_wrong'] = False
-                            div_status_df.loc[fc, 'div_true_date'] = pd.NaT
+                            div_status_df.loc[f, 'div_date_wrong'] = False
+                            div_status_df.loc[f, 'div_true_date'] = pd.NaT
                             cluster = div_status_df[fc].sort_index()
                         continue
                     elif pct_fail <= fals_threshold:
