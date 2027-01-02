@@ -1036,6 +1036,113 @@ class TestPriceRepairLevelShift(unittest.TestCase):
         ph._fix_unit_switch(repaired_df, "1d", self.tz)
 
 
+class TestRepairDivAdjustMissingLow(unittest.TestCase):
+    # Offline: a missing Low on the ex-dividend day must not leak the previous
+    # day's pre-dividend Low into dividend size / adj_exceeds_prices checks.
+    tz = "America/New_York"
+
+    def _make_df(self, div=4.0, ex_open=96.0, ex_high=96.0, ex_low=_np.nan,
+                 ex_close=96.0, ex_adj=96.0, pre_adj=96.0, post_price=96.0):
+        days = _pd.bdate_range("2024-01-02", periods=40, tz=self.tz)
+        df = _pd.DataFrame(index=days)
+        for c in ["Open", "High", "Low", "Close", "Adj Close"]:
+            df[c] = post_price
+        df["Volume"] = 1000
+        df["Dividends"] = 0.0
+        df["Stock Splits"] = 0.0
+        df.loc[days[:20], ["Open", "High", "Low", "Close"]] = [100.0, 102.0, 99.0, 100.0]
+        df.loc[days[:20], "Adj Close"] = pre_adj
+        df.loc[days[20], "Dividends"] = div
+        df.loc[days[20], ["Open", "High", "Low", "Close", "Adj Close"]] = [
+            ex_open, ex_high, ex_low, ex_close, ex_adj
+        ]
+        return df, days
+
+    def _repair(self, df, interval="1d"):
+        ph = yf.scrapers.history.PriceHistory(None, "TEST", self.tz, session=object())
+        ph._history_metadata = {"currency": "USD"}
+        return ph._fix_bad_div_adjust(df, interval, False, "USD")
+
+    def test_missing_low_on_ex_div_day_does_not_rescale_adj_close(self):
+        df, days = self._make_df()
+        repaired = self._repair(df)
+
+        self.assertAlmostEqual(repaired.loc[days[20], "Dividends"], 4.0)
+        self.assertAlmostEqual(repaired.loc[days[19], "Adj Close"], 96.0)
+        self.assertTrue(_np.isnan(repaired.loc[days[20], "Low"]))
+        self.assertNotIn("Repaired?", repaired.columns)
+
+    def test_missing_low_on_ex_div_day_uses_open_drop(self):
+        # Opened ex-div at 96 and rallied to close at 100, staying at 100 after.
+        df, days = self._make_df(
+            ex_open=96.0, ex_high=101.0, ex_low=_np.nan,
+            ex_close=100.0, ex_adj=100.0, pre_adj=96.0, post_price=100.0,
+        )
+        repaired = self._repair(df)
+
+        self.assertAlmostEqual(repaired.loc[days[20], "Dividends"], 4.0)
+        self.assertAlmostEqual(repaired.loc[days[19], "Adj Close"], 96.0)
+        self.assertTrue(_np.isnan(repaired.loc[days[20], "Low"]))
+        self.assertNotIn("Repaired?", repaired.columns)
+
+    def test_missing_low_on_large_div_does_not_trigger_adj_exceeds_prices(self):
+        # With a stale Low, this >5% dividend also triggers adj_exceeds_prices.
+        df, days = self._make_df(
+            div=6.0, ex_open=94.0, ex_high=94.0, ex_low=_np.nan,
+            ex_close=94.0, ex_adj=94.0, pre_adj=94.0, post_price=94.0,
+        )
+        repaired = self._repair(df)
+
+        self.assertAlmostEqual(repaired.loc[days[20], "Dividends"], 6.0)
+        self.assertAlmostEqual(repaired.loc[days[19], "Adj Close"], 94.0)
+        self.assertTrue(_np.isnan(repaired.loc[days[20], "Low"]))
+        self.assertNotIn("Repaired?", repaired.columns)
+
+    def test_missing_low_on_ex_div_day_still_repairs_100x_dividend(self):
+        # Genuine 100x dividend error must still be repaired when Low is missing.
+        df, days = self._make_df(div=400.0, pre_adj=96.0)
+        repaired = self._repair(df)
+
+        self.assertAlmostEqual(repaired.loc[days[20], "Dividends"], 4.0)
+        self.assertAlmostEqual(repaired.loc[days[19], "Adj Close"], 96.0)
+        self.assertTrue(_np.isnan(repaired.loc[days[20], "Low"]))
+
+    def test_missing_low_with_little_or_no_observed_drop_preserves_valid_dividend(self):
+        for ex_open in (100.0, 99.0):
+            with self.subTest(ex_open=ex_open):
+                df, days = self._make_df(
+                    ex_open=ex_open, ex_high=101.0, ex_close=100.0,
+                    ex_adj=100.0, post_price=100.0,
+                )
+                df.loc[days[19], "Low"] = 96.0
+                _pd.testing.assert_frame_equal(self._repair(df), df)
+
+    def test_missing_low_the_next_day_preserves_valid_dividend(self):
+        df, days = self._make_df(
+            ex_open=104.0, ex_high=105.0, ex_low=100.0, ex_close=104.0,
+            ex_adj=104.0, post_price=104.0,
+        )
+        df.loc[days[21], "Low"] = _np.nan
+        _pd.testing.assert_frame_equal(self._repair(df), df)
+
+    def test_missing_low_the_day_before_does_not_trigger_double_adjustment(self):
+        df, days = self._make_df(ex_low=96.0)
+        cols = ["Open", "High", "Low", "Close", "Adj Close"]
+        df.loc[days[:19], cols] = [102.0, 104.0, 101.0, 102.0, 97.92]
+        df.loc[days[19], cols] = [102.0, 104.0, _np.nan, 100.0, 96.0]
+        _pd.testing.assert_frame_equal(self._repair(df), df)
+
+    def test_missing_low_on_final_ex_div_day_preserves_valid_dividend(self):
+        df, _ = self._make_df()
+        df = df.iloc[:21]
+        _pd.testing.assert_frame_equal(self._repair(df), df)
+
+    def test_missing_low_on_intraday_ex_div_bar_preserves_valid_dividend(self):
+        df, _ = self._make_df()
+        df.index += _pd.Timedelta(hours=9, minutes=30)
+        _pd.testing.assert_frame_equal(self._repair(df, "1h"), df)
+
+
 class TestRepairMultidayResample(unittest.TestCase):
     # Offline: repair of multi-day intervals fetches 1d then resamples.
     tz = "America/New_York"
