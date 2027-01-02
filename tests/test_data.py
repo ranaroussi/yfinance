@@ -27,6 +27,33 @@ class TestProxyConfig(unittest.TestCase):
     def test_proxy_none_is_preserved(self):
         self.assertIsNone(_normalize_proxy(None))
 
+    def test_proxy_function_is_called_each_time(self):
+        proxies = iter(["http://proxy1:8080", "http://proxy2:8080"])
+
+        def get_proxy():
+            return next(proxies)
+
+        self.assertEqual(
+            _normalize_proxy(get_proxy),
+            {"http": "http://proxy1:8080", "https": "http://proxy1:8080"},
+        )
+        self.assertEqual(
+            _normalize_proxy(get_proxy),
+            {"http": "http://proxy2:8080", "https": "http://proxy2:8080"},
+        )
+
+    def test_proxy_function_can_return_none(self):
+        self.assertEqual(_normalize_proxy(lambda: None), {})
+
+    def test_config_with_proxy_function_can_be_printed(self):
+        old = YfConfig.network.proxy
+        try:
+            YfConfig.network.proxy = lambda: "http://proxy:8080"
+            self.assertIn("proxy", repr(YfConfig))
+            self.assertIn("proxy", repr(YfConfig.network))
+        finally:
+            YfConfig.network.proxy = old
+
 
 class TestFrozenDict(unittest.TestCase):
     def test_is_dict_subclass(self):

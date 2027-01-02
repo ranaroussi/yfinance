@@ -16,7 +16,7 @@ class NestedConfig:
         return len(self.__dict__['data'])
 
     def __repr__(self):
-        return json.dumps(self.data, indent=4)
+        return json.dumps(self.data, indent=4, default=repr)
 
 class ConfigMgr:
     def __init__(self):
@@ -56,6 +56,6 @@ class ConfigMgr:
             self._load_option()
 
         all_options = self.options.copy()
-        return json.dumps(all_options, indent=4)
+        return json.dumps(all_options, indent=4, default=repr)
 
 YfConfig = ConfigMgr()

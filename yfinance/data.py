@@ -83,6 +83,11 @@ _DEFAULT_TIMEOUT = 30
 
 
 def _normalize_proxy(proxy):
+    if callable(proxy):
+        proxy = proxy()
+        if proxy is None:
+            # No proxy for this request, so clear the one used for the last request
+            return {}
     if isinstance(proxy, str):
         return {"http": proxy, "https": proxy}
     return proxy
